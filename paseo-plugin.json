@@ -1,0 +1,51 @@
+{
+  "id": "next-turn",
+  "requirements": {
+    "paseo": ">=0.21.5"
+  },
+  "icon": "assets/icon.png",
+  "media": [
+    "assets/screenshot-composer-en.png",
+    "assets/screenshot-settings-en.png"
+  ],
+  "name": "Next Turn",
+  "description": "Suggest an editable follow-up draft after each reply.",
+  "translations": {
+    "ko": {
+      "name": "다음 턴",
+      "description": "답변이 끝나면 편집할 수 있는 다음 메시지 초안을 제안합니다.",
+      "media": [
+        "assets/screenshot-composer-ko.png",
+        "assets/screenshot-settings-ko.png"
+      ]
+    },
+    "ja": {
+      "name": "次のターン",
+      "description": "返信後に編集できる次のメッセージの下書きを提案します。"
+    },
+    "zh-CN": {
+      "name": "下一轮",
+      "description": "每次回复后建议一条可编辑的后续消息草稿。"
+    },
+    "es": {
+      "name": "Siguiente turno",
+      "description": "Sugiere un borrador editable tras cada respuesta."
+    },
+    "fr": {
+      "name": "Tour suivant",
+      "description": "Propose un brouillon modifiable après chaque réponse."
+    },
+    "pt-BR": {
+      "name": "Próximo turno",
+      "description": "Sugere um rascunho editável após cada resposta."
+    },
+    "ru": {
+      "name": "Следующий ход",
+      "description": "После каждого ответа предлагает черновик следующего сообщения с возможностью правки."
+    },
+    "ar": {
+      "name": "الدور التالي",
+      "description": "يقترح مسودة قابلة للتعديل بعد كل رد."
+    }
+  }
+}

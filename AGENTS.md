@@ -1,0 +1,79 @@
+# AGENTS.md
+
+## Overview
+
+`paseo-next-turn` is a public Paseo plugin (plugin ID `next-turn`, minimum Paseo `>=0.21.5`) currently at `v0.1.0` (pre-release: implementation complete, 12 automated test suites passing, in pre-release local verification). Right after an assistant turn completes, it suggests one concise, editable follow-up draft matching the conversation context and the user's language and tone.
+
+- Displays suggestions inline via the empty native composer `textarea` `placeholder` on Desktop and Web (hiding the footer card while inline), falls back to a cross-platform compact wrapping card above turn status via `addChatFooterItem` on iOS, Android, and clipped or ambiguous Desktop/Web layouts, and inserts text into an empty composer draft (`insertText`) without ever auto-sending.
+- Defaults every provider profile to automatic suggestions (`mode: "auto"`, `bridge: true`, `helper: true`): tries zero-cost `ko`/`en` local extraction first (`Tier 1`, `extract-only`, `300 ms`), then runs an official `agent.open.before` (`PluginLaunchWrap`) in-session bridge (`Tier 2`, `3,500 ms` on Spike-verified Codex and local OpenCode v2) or an isolated single-turn helper fallback (`Tier 3`, `6,500 ms` on Claude Code and default Codex; Antigravity remains `Tier 1` only), while letting users switch any profile to `extract-only` to save tokens.
+- Registers official modifier shortcuts (`Mod+Alt+Enter` accept, `Mod+Alt+Backspace` dismiss, `Mod+Alt+/` request) and a per-device, guarded `Tab`-only accept keyboard layer (`deviceSettings.tab`, on by default per computer/browser and not synced across devices; `Escape` is never intercepted and always left to Paseo) on Desktop and Web while an empty composer is focused.
+- Keep runtime `dependencies` empty in `package.json` so users install cleanly without an npm shrinkwrap lockfile.
+
+## Commands
+
+Use `pnpm` for all local development:
+
+```bash
+pnpm install
+pnpm typecheck
+pnpm test
+```
+
+Local installation into a running Paseo daemon:
+
+```bash
+paseo plugin install "$PWD"   # first time
+paseo plugin reload next-turn
+```
+
+## Directory Layout
+
+- `.github/workflows/`: CI (`ci.yml`) and tag-verified npm OIDC Trusted Publishing workflow (`release.yml`).
+- `assets/`: finalized plugin icons (`assets/icon.png`, `assets/icon.svg`, `assets/glyph.svg`) and localized product screenshots (`assets/screenshot-composer-en.png`, `assets/screenshot-settings-en.png`, `assets/screenshot-composer-ko.png`, `assets/screenshot-settings-ko.png`).
+- `docs/`: architecture specification, ADRs (`ADR-001`..`ADR-005`, with `ADR-003` superseded by `ADR-005`), and CIRs (`CIR-001`..`CIR-004`) (see [docs/README.md](docs/README.md)).
+- `index.client.tsx`: client runtime entry. Guards `client.addChatFooterItem`, registers the mobile/fallback footer card, visible-tab pill beacon (`addComposerPillItem`), settings screen, actions (`accept`, `dismiss`, `request`), keybindings (`Mod+Alt+Enter`, `Mod+Alt+Backspace`, `Mod+Alt+/`), Command Center items, translations, and the Desktop/Web inline `placeholder` and `Tab` layer.
+- `index.server.ts`: daemon subprocess entry. Registers settings, `agent.open.before` (`PluginLaunchWrap` for `in-session-bridge`), `agent.turn.before`, `agent.turn.after`, and `agent.close.after` hooks, standalone Node probe, local bridge IPC server, RPC handlers (`suggestion.accept`, `suggestion.dismiss`, `suggestion.request`, `suggestion.release`, `suggestion.presence`, `suggestion.diagnostics`), and the lease-free `suggestion.watch` (`{ agentId, viewerId?, seq?, leaseMs? }`) interest subscription.
+- `shared/`: runtime-neutral Zod contracts (`contracts.ts`, including `SkipReason` for backwards-compatible watch streams and extended `DiagnosticReason` for localized diagnostics), Tier 3 fallback 4,000-code-point context selector with pre-truncation high-confidence secret skip and low-confidence masking (`context.ts`), Tier 1 `extract-only` (`ko`/`en`) parser (`extract.ts`), and 9-locale output quality and high-risk filters (`filter.ts`).
+- `client/`: client-only visibility/focus tracking and 3-minute activity lease renewed by user activity, turn completion, and manual requests with monotonic `seq` and causal `focusSeq` confirmation (`visibility.ts`, `store.ts`), per-host `WeakMap` suggestion store (`store.ts`) for inline ownership state, async `Tab` claim re-verification, and `addAction` `run(context)` handlers, `launchWrap`-aware provider option resolver (`provider-options.ts`), mobile/fallback footer card (`footer-card.tsx`, without `Tab` badges), settings UI (`settings.tsx`), icon definitions (`icons.ts` verified against `assets/glyph.svg`), and i18n (`i18n.ts`, `i18n-resources.ts`).
+- `client/dom/host.ts`: browser DOM module holding all observed Paseo host `data-testid` selectors, 15-second throttled user activity detection, guarded native `textarea` `placeholder` binding and restoration (`PlaceholderBinding` + `MutationObserver`), `Tab`-only acceptance guards (never intercepting `Escape`), and the single versioned `globalThis` DOM/keyboard coordinator (`COORDINATOR_VERSION = 4`) for Desktop and Web.
+- `server/`: daemon-only route/config resolver (`route.ts` via `paseo.config.get()` and `paseo.providers.snapshot()`, allowing standard platform-verified executable paths for `claude` and `codex` in `canHelp`), interest coordinator (`coordinator.ts` with lease-free `watch`, monotonic `seq`/`focusSeq`/explicit `expired` focus confirmation, one-time Tier 1 free evaluation on pre-existing chat history, focus-triggered one-time return inference via `onSwitch: true` without an elapsed-time cutoff, `1.5s` disconnect grace timer, live timeline rewind invalidation, multi-device deduplication, and pre-spawn circuit breaker), and 4-fold guarded session ledger recovery (`ledger.ts`).
+- `server/bridge/`: transparent passthrough `agent.open.before` `PluginLaunchWrap` bridge script generator (`cli.ts`) and daemon local IPC channel + standalone Node runtime verifier (`ipc.ts`) reusing live harness sessions on Codex (`thread/sample`) and local OpenCode v2 (`POST /api/session/:sessionID/generate`).
+- `server/adapters/`: common prediction adapter interface (`types.ts`, designed for zero-downtime swap to future Paseo/ACP host-native suggestion APIs), Tier 1 `ko`/`en` local extractor (`extract-only.ts`), Tier 2 in-session launch-wrap bridge (`in-session-bridge.ts`), and Tier 3 isolated helper runners (`helper.ts`, `claude-helper.ts`, `codex-helper.ts`).
+- `test/`: 12 `node --test` suites covering runtime boundaries, contracts, bridge multiplexing/reload, context hygiene, coordinator lifecycle, helper isolation, host DOM `placeholder`/`Tab` guards, icons, i18n, and ledger recovery (`*.test.ts`).
+
+## Runtime Boundaries and Hard Constraints
+
+- **`shared/` isolation**: modules under `shared/` may import only `@getpaseo/plugin` root exports, `zod`, and other `shared/` modules. Never import React, React Native, Node APIs, `@getpaseo/plugin/client`, or `@getpaseo/plugin/server` (including type-only and transitive imports).
+- **No DOM lib in `tsconfig.json`**: do not add `"DOM"` to `compilerOptions.lib` and do not add `/// <reference lib="dom" />`. Client code also runs on React Native (iOS/Android). Guard every browser-only path with `isWeb()` from `client/dom/host.ts`.
+- **Lowercase SDK identifiers**: RPC and subscription names share one namespace and must match `/^[a-z][a-z0-9._-]*$/` (`suggestion.accept`, `suggestion.dismiss`, `suggestion.request`, `suggestion.release`, `suggestion.presence`, `suggestion.diagnostics`, `suggestion.watch`). Action IDs passed to `addAction` (`accept`, `dismiss`, `request`) are automatically namespaced by Paseo; never use camelCase uppercase characters in RPC names or prepend the plugin ID (`next-turn`) to action IDs.
+- **Official config route resolution**: resolve custom provider `extends` chains, `command`, `env`, and `launchWrap` capability exclusively via `paseo.config.get()` and `paseo.providers.snapshot()`. Never read `~/.paseo/config.json` directly from disk, exclude custom external-server OpenCode configs where `wrap` cannot apply, fail closed to `extract-only` when route or model identity is ambiguous, and never include config `env` values or raw conversation text in logs, diagnostics, or subscription payloads.
+- **In-session bridge safety invariants**:
+  1. **Fail-open primary stream protection**: never close or break the main Paseo-to-harness stdio pipe when the plugin reloads, local IPC disconnects, or a bridge parser encounters an error; immediately keep pure transparent passthrough running so the live agent session is 100% protected, and skip `wrap` cleanly when a verified standalone Node binary is unavailable (Paseo strips `ELECTRON_RUN_AS_NODE`) or when the target is a Windows `.cmd`/`.bat` script.
+  2. **Conflict-free `wrap` coexistence**: Paseo permits one `wrap` per agent launch, so `agent.open.before` must always check `if (request.wrap || request.background || request.purpose === "history") return;` first and respect per-provider `bridge` on/off settings.
+  3. **Zero-downtime host-native migration**: keep all Tier 2 bridge logic behind the common adapter boundary (`server/adapters/types.ts`) so `launchWrap` can be retired immediately once Paseo core or ACP exposes an official host-native suggestion API.
+- **Single selector contract**: keep all Paseo host DOM selectors exclusively in `client/dom/host.ts`. Do not scatter host selectors across other modules.
+- **No React internals traversal or direct `.value` mutation**: never traverse `__reactFiber$` or `__reactProps$` on host DOM nodes and never mutate `textarea.value` directly (always insert drafts via official `composer.insertText`). Map split panes to `agentId` strictly through observed host `data-testid` attributes in `client/dom/host.ts` (verifying a unique visible `workspace-pane-*`, selected agent tab, composer track, single `message-input-root`, and editable empty `textarea[data-composer-input]` intersecting the visible viewport and clipping ancestors), and degrade cleanly to the `addChatFooterItem` fallback card and modifier shortcuts whenever a selector match is ambiguous or the suggestion clips.
+- **Guarded Desktop/Web composer `placeholder` binding**: `client/dom/host.ts` may temporarily replace `placeholder` only on Desktop and Web when the current agent's editable empty native `textarea[data-composer-input]` is unambiguously identified, under per-node ownership (`PlaceholderBinding`), exact original attribute recording (`null`, `""`, or string) with `MutationObserver` tracking, and immediate restoration on user input (`beforeinput`, `input`, IME `compositionstart`), tab/pane switch, clipping, host contention, unmount, or plugin reload, hiding the `addChatFooterItem` card only while inline display succeeds and falling back to the card on iOS/Android or any match/clip failure. Never intercept `Escape` (all `Escape` presses belong to Paseo; dismissal uses `Mod+Alt+Backspace`, Command Center, or the fallback card button), and keep React internals access and direct `.value` mutation strictly forbidden.
+- **No permanent timeline or metadata pollution**: never store transient suggestions in `timeline.append` or `agent.setMetadata`, and never spawn Paseo background helper agents that create permanent agent records. Stream ephemeral suggestion snapshots exclusively through `defineSubscription` (`suggestion.watch`) in daemon memory.
+- **Subprocess lifecycle**: always spawn and cancel daemon-managed helper CLI, Node verification, or cleanup commands via `spawnProcess` and `terminateProcess` from `@getpaseo/plugin/server` (never raw `node:child_process` `spawn`), and pass untrusted Tier 3 fallback conversation context via `stdin` rather than CLI `argv`.
+- **Clean teardown**: restore any active native `placeholder` bindings and release all timers, event listeners, `MutationObserver` instances, `AbortController` instances, local bridge IPC listeners (while leaving live `server/bridge/` wrappers in fail-open passthrough), Tier 3 helper processes, and the `globalThis` multi-host coordinator on reload or shutdown. Clean any recorded session IDs from the daemon-data ledger only through the 4-fold safety guard (strict UUID format, ledger membership, non-overlap with all Paseo agent `sessionId`s across all pages, and single-match `--dry-run` pre-check), and never recursively delete user data directories directly.
+
+## Translations
+
+- UI copy lives in `client/i18n-resources.ts` across all 9 Paseo app languages: `en`, `ko`, `ja`, `zh-CN`, `es`, `fr`, `pt-BR`, `ru`, `ar`.
+- Manifest metadata in `paseo-plugin.json` includes `translations` (`name` and `description`) for the 8 non-English canonical locales (`ko`, `ja`, `zh-CN`, `es`, `fr`, `pt-BR`, `ru`, `ar`).
+- Whenever you add, rename, or change a UI text key or manifest string, update all 9 languages together and ensure `pnpm test` passes (including `defineTranslations` validation).
+
+## Documentation
+
+- Record architectural or design decisions as ADRs under `docs/adr/`, and record behavior-changing implementation work as CIRs under `docs/cir/`. See [docs/README.md](docs/README.md) for naming, templates, and guidelines.
+- Always update [README.md](README.md) and [README.ko.md](README.ko.md) together so both stay in sync.
+- [OVERVIEW.md](OVERVIEW.md), [OVERVIEW.ko.md](OVERVIEW.ko.md), and [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md) are Paseo plugin registry listing pages. Keep all three synchronized sentence by sentence, never include `paseo plugin add`, `npm install`, or `npm i` anywhere in `OVERVIEW.md` or `OVERVIEW.*.md`, and leave out badges, changelogs, internal file paths, unverified CLI flags, and marketing language.
+
+## Release
+
+- Never run `npm publish` locally. Releases bump `version` in `package.json`, push a `vX.Y.Z` tag, and publish a GitHub Release so `.github/workflows/release.yml` verifies the tag, runs typecheck and tests, and publishes to npm via OIDC Trusted Publishing.
+
+## Public Repository Rules
+
+This is a public open-source repository. Never commit internal company information, personal names, local machine paths, tool-specific private artifact directories, private URLs, internal model codenames, or private session notes.

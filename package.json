@@ -1,0 +1,53 @@
+{
+  "name": "paseo-next-turn",
+  "private": false,
+  "version": "0.1.0",
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "index.client.tsx",
+    "index.server.ts",
+    "client/",
+    "server/",
+    "shared/",
+    "assets/icon.png",
+    "assets/icon.svg",
+    "assets/glyph.svg",
+    "assets/screenshot-composer-en.png",
+    "assets/screenshot-settings-en.png",
+    "assets/screenshot-composer-ko.png",
+    "assets/screenshot-settings-ko.png"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test 'test/**/*.test.ts'"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.21.6",
+    "@tanstack/react-query": "^5.90.11",
+    "@types/node": "^22.20.7",
+    "@types/react": "~19.2.0",
+    "react": "19.1.0",
+    "react-native": "0.81.5",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  },
+  "description": "Suggest an editable follow-up draft after each assistant turn",
+  "license": "MIT",
+  "keywords": [
+    "paseo",
+    "paseo-plugin"
+  ],
+  "type": "module",
+  "packageManager": "pnpm@10.14.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/iicdii/paseo-next-turn.git"
+  },
+  "homepage": "https://github.com/iicdii/paseo-next-turn#readme",
+  "bugs": {
+    "url": "https://github.com/iicdii/paseo-next-turn/issues"
+  },
+  "author": "paseo-next-turn contributors"
+}
