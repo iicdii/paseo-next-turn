@@ -1,12 +1,12 @@
 # 아키텍처
 
-이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `0.1.0`, 구현 완료 · 출시 전 로컬 실사용 검증 단계)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 전 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
+이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `0.1.1`)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
 
 ## 1. 제품 경계와 핵심 원칙
 
 ### 대상 환경과 버전 가드
 
-- 패키지 이름: `paseo-next-turn` (`v0.1.0`, Pre-release)
+- 패키지 이름: `paseo-next-turn` (`v0.1.1`)
 - 플러그인 ID: `next-turn`
 - 최소 Paseo 버전: `>=0.21.5` (`agent.open.before`의 `PluginLaunchWrap`, `paseo.providers.snapshot()`, `paseo.config.get()`, `addChatFooterItem`, `addComposerPillItem`, `defineSubscription`, `defineTranslations`, `useComposers`, `addAction`, `addKeybinding`, `addCommandCenterItem` 계약 기준)
 - 방어적 런타임 가드: 모바일 앱 배포 지연이나 구버전 클라이언트 접속에 대비해 `index.client.tsx` 진입부에서 `if (!client.addChatFooterItem) return () => {};`로 기여 API 존재 여부를 먼저 확인한다.
@@ -45,7 +45,7 @@ docs/
   adr/                   아키텍처 결정 기록 (ADR-000 템플릿, ADR-001 ~ ADR-005; ADR-003은 ADR-005로 대체)
   cir/                   변경 의도 기록 (CIR-000 템플릿, CIR-001 ~ CIR-004)
 paseo-plugin.json        매니페스트 (id "next-turn", Paseo >=0.21.5, 8개 비영어 번역)
-package.json             패키지 설정 (name "paseo-next-turn", v0.1.0, pnpm, dependencies 0개)
+package.json             패키지 설정 (name "paseo-next-turn", v0.1.1, pnpm, dependencies 0개)
 tsconfig.json            모바일 호환 컴파일러 설정 (lib ["ES2023"], "DOM" 미포함)
 OVERVIEW.md              레지스트리 상세 페이지 (OVERVIEW.ko.md, OVERVIEW.zh-CN.md 문장 단위 동기화)
 index.client.tsx         클라이언트 엔트리 (API 가드, 폴백 푸터 카드, 비콘, 액션·단축키, 설정, Web 인라인 placeholder·Tab)
@@ -286,7 +286,7 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 | Antigravity Tier 2 (`agy acp` `session/fork`) | `session/fork` `9 ms`이나 생성 응답 `6,593 ms`, `agy conversations clean` 후에도 로컬 `brain/` 하위 로그 파일 잔존 | 사용자 데이터 폴더 직접 삭제 금지 원칙에 따라 Tier 1(`extract-only`) 전용 유지 |
 | Desktop 렌더러 키보드 및 DOM (`S1-0`) | `textarea[data-composer-input]`, `workspace-pane-*`, `workspace-tab-agent_*`, `#overlay-root` 확인, `Mod+Alt+Enter`/`Backspace`/`/` 미충돌 확인 | 공식 단축키 3종 등록, Desktop/Web 빈 입력창 네이티브 `placeholder` 기본 표시 및 기기별 `Tab` 전용 수락(`tab: true`, `Escape` 비개입, 잘림·모호 시 푸터 카드 폴백) 적용 |
 
-### 6.3 구현 완료 및 출시 전 검증 현황 (`v0.1.0`, Pre-release)
+### 6.3 구현 및 공개 배포 검증 현황 (`v0.1.1`)
 
 - **완료된 구현 및 자동화 검증:** `v0.1.0` 스캐폴딩, CI/OIDC Release 워크플로, Tier 1(`ko`/`en`), Tier 2(Codex, OpenCode v2 브리지), Tier 3(Claude Code, 기본 Codex 격리 헬퍼 및 표준 절대 경로 지원), 인과 순번 포커스 확인 코디네이터 및 원장 회수기, Desktop/Web 네이티브 `placeholder` 인라인 표시와 `Tab` 전용 수락 레이어(Paseo `0.22.1` 셀렉터 호환 확인), 모바일·폴백 푸터 카드·설정·9개 언어 진단 및 UI 번역, 12개 스위트 자동화 테스트 통과 완료([CIR-001](cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-002](cir/CIR-002-suggestion-lifecycle.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md), [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md)).
-- **출시 전 남은 로컬 실사용 검증:** 실행 중인 Paseo 앱(Desktop, Web, 모바일 폭, 라이트·다크 테마, 아랍어 RTL)에 로컬 설치(`paseo plugin install`)해 실사용 체감 지연과 화면 배치를 최종 점검하고 레지스트리 스크린샷을 준비한 뒤 GitHub Release OIDC로 첫 공개 버전을 배포한다.
+- **로컬 실사용 및 공개 배포 검증:** Paseo `0.22.1` 데몬 로컬 설치(`paseo plugin install`), 한국어·영어 스크린샷 준비, GitHub Release OIDC Trusted Publishing 검증 배포(`v0.1.1`) 완료.

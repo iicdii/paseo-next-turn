@@ -2,7 +2,7 @@
 
 ## Overview
 
-`paseo-next-turn` is a public Paseo plugin (plugin ID `next-turn`, minimum Paseo `>=0.21.5`) currently at `v0.1.0` (pre-release: implementation complete, 12 automated test suites passing, in pre-release local verification). Right after an assistant turn completes, it suggests one concise, editable follow-up draft matching the conversation context and the user's language and tone.
+`paseo-next-turn` is a public Paseo plugin (plugin ID `next-turn`, minimum Paseo `>=0.21.5`, current version `v0.1.1`). Right after an assistant turn completes, it suggests one concise, editable follow-up draft matching the conversation context and the user's language and tone.
 
 - Displays suggestions inline via the empty native composer `textarea` `placeholder` on Desktop and Web (hiding the footer card while inline), falls back to a cross-platform compact wrapping card above turn status via `addChatFooterItem` on iOS, Android, and clipped or ambiguous Desktop/Web layouts, and inserts text into an empty composer draft (`insertText`) without ever auto-sending.
 - Defaults every provider profile to automatic suggestions (`mode: "auto"`, `bridge: true`, `helper: true`): tries zero-cost `ko`/`en` local extraction first (`Tier 1`, `extract-only`, `300 ms`), then runs an official `agent.open.before` (`PluginLaunchWrap`) in-session bridge (`Tier 2`, `3,500 ms` on Spike-verified Codex and local OpenCode v2) or an isolated single-turn helper fallback (`Tier 3`, `6,500 ms` on Claude Code and default Codex; Antigravity remains `Tier 1` only), while letting users switch any profile to `extract-only` to save tokens.
