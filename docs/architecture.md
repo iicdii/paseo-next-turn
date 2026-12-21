@@ -1,12 +1,12 @@
 # 아키텍처
 
-이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `0.1.1`)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
+이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `v0.1.2`)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
 
 ## 1. 제품 경계와 핵심 원칙
 
 ### 대상 환경과 버전 가드
 
-- 패키지 이름: `paseo-next-turn` (`v0.1.1`)
+- 패키지 이름: `paseo-next-turn` (`v0.1.2`)
 - 플러그인 ID: `next-turn`
 - 최소 Paseo 버전: `>=0.21.5` (`agent.open.before`의 `PluginLaunchWrap`, `paseo.providers.snapshot()`, `paseo.config.get()`, `addChatFooterItem`, `addComposerPillItem`, `defineSubscription`, `defineTranslations`, `useComposers`, `addAction`, `addKeybinding`, `addCommandCenterItem` 계약 기준)
 - 방어적 런타임 가드: 모바일 앱 배포 지연이나 구버전 클라이언트 접속에 대비해 `index.client.tsx` 진입부에서 `if (!client.addChatFooterItem) return () => {};`로 기여 API 존재 여부를 먼저 확인한다.
@@ -43,9 +43,9 @@ docs/
   README.md              문서 체계 안내 및 ADR·CIR 색인
   architecture.md        정본 아키텍처 사양서
   adr/                   아키텍처 결정 기록 (ADR-000 템플릿, ADR-001 ~ ADR-005; ADR-003은 ADR-005로 대체)
-  cir/                   변경 의도 기록 (CIR-000 템플릿, CIR-001 ~ CIR-004)
+  cir/                   변경 의도 기록 (CIR-000 템플릿, CIR-001 ~ CIR-005)
 paseo-plugin.json        매니페스트 (id "next-turn", Paseo >=0.21.5, 8개 비영어 번역)
-package.json             패키지 설정 (name "paseo-next-turn", v0.1.1, pnpm, dependencies 0개)
+package.json             패키지 설정 (name "paseo-next-turn", v0.1.2, pnpm, dependencies 0개)
 tsconfig.json            모바일 호환 컴파일러 설정 (lib ["ES2023"], "DOM" 미포함)
 OVERVIEW.md              레지스트리 상세 페이지 (OVERVIEW.ko.md, OVERVIEW.zh-CN.md 문장 단위 동기화)
 index.client.tsx         클라이언트 엔트리 (API 가드, 폴백 푸터 카드, 비콘, 액션·단축키, 설정, Web 인라인 placeholder·Tab)
@@ -116,11 +116,15 @@ test/
 
 ### 2.3 Tier 2: 인-세션 `launchWrap` 브리지 (`in-session-bridge`, Codex 및 OpenCode v2 기본 활성화)
 
-프로필 모드가 `auto`(기본값)이고 인-세션 브리지(`bridge: true`, 기본값)가 켜진 경우, `agent.open.before`에서 투명 패스스루 브리지(`server/bridge/cli.ts`)로 원본 하네스 프로세스를 감싸고 소유자 전용 로컬 IPC(`0o700` 디렉터리, `0o600` Unix 도메인 소켓 또는 Windows Named Pipe)로 데몬과 통신한다. 자동 표시 마감은 `3,500 ms`다.
+프로필 모드가 `auto`(기본값)이고 인-세션 브리지(`bridge: true`, 기본값)가 켜진 경우, `agent.open.before`에서 투명 패스스루 브리지(`server/bridge/cli.ts`)로 원본 하네스 프로세스를 감싸고 소유자 전용 로컬 IPC(`0o700` 디렉터리, `0o600` Unix 도메인 소켓 또는 Windows Named Pipe)로 데몬과 통신한다. 자동 표시 마감은 `5,500 ms`다.
+
+- IPC `hello`에서 Codex는 `proto >= 2`, OpenCode는 기본값인 1부터 허용한다. 규격 미지원이 확인되거나 마지막 정상 샘플 이후 최신 턴 불일치가 3회 누적되면 해당 에이전트의 브리지를 다음 연결까지 제외한다.
+- Tier 2 미실행이 확실하고 턴이 유효할 때에만 기존 예약에서 Tier 3를 한 번 시도한다. 원래 기산점 기준으로 2,500 ms 이상 남아야 하며 프로필, 포커스, 시크릿 검사를 다시 거친다. 오래된 턴은 `busy`, 연결 중단 등 비용이 불확실한 실패는 `unavailable`이다. 빈 응답이나 속도 제한에도 재시도하지 않는다.
 
 #### 1) Codex (`codex app-server` `thread/sample`)
 
 - Step 1 실측에서 영속 스레드 응답 `2,323 ms`, 입력 프롬프트 캐시 적중률 `99.6%`(`12,081 / 12,127` 토큰), `thread/sample/cancel` 취소 반올림 `0 ms`, 원본 스레드 불변이 확인되었다.
+- 호스트 `turnId`는 타임라인 선택에만 쓴다. 래퍼가 관찰한 `turn/started`와 `turn/completed`의 네이티브 ID가 일치하고 상태가 완료된 경우에만 해당 ID를 쓴다. 양쪽에 메시지 ID가 있으면 대조한다. `thread/resume`은 호스트 요청과 응답이 대응하고 페이지 분할이나 진행 중인 턴이 없으며 마지막 답변 ID가 일치해야 한다(Paseo `0.21.5`~`0.22.2`가 `excludeTurns: true`로 재개해 `turns`가 비어 있는 재오픈 직후 첫 시점에는 `no_turn_anchor`(`spent: "none"`)를 반환해 기본 프로필은 Tier 3로 폴백하고, 해당 세션에서 새 라이브 턴이 1회 완료되면 즉시 Tier 2로 전환된다). 최대 8개 스레드에서 세대와 최근 메시지 ID 64개를 추적한다. 호스트가 메시지 ID를 제공했는데 래퍼가 하나도 관찰하지 못했다면 샘플을 보내지 않는다. 새 턴, 되돌리기, 파싱 유실 시 진행 중인 샘플을 취소하고 이전 결과를 폐기한다.
 - 브리지는 호스트 입력 스트림이 개행(`LF`)으로 끝난 온전한 프레임 경계에 있을 때만 브리지 전용 요청 ID(`nt-<uuid>`)를 `ownedIds` 집합에 등록하고 `thread/sample({ threadId, expectedTurnId, prompt, effort: "low", disableMcp: true })`를 주입한다.
 - 하네스 `stdout`에서는 `ownedIds`에 등록된 ID의 JSON-RPC 응답과 `thread/sample/textDelta` 알림만 브리지가 소비하며(호스트의 미발급 `nt-` ID나 비 JSON 바이트, `CRLF`는 원본 버퍼 그대로 통과), 응답의 `result.sourceTurnId === expectedTurnId`가 일치할 때만 텍스트를 채택한다.
 - 취소 신호 수신 시 호스트 분할 프레임 쓰기가 끝난 직후 `thread/sample/cancel`을 플러시하고, 429 및 사용량 한도 오류에서는 원문 메시지를 제거한 `retryAfterMs` 값만 데몬에 전달한다.
@@ -134,7 +138,7 @@ test/
 #### 3) Step 1 실측에 따라 Tier 2에서 제외한 하네스
 
 - **Claude Code (`--prompt-suggestions`):** Step 1 실측에서 `--safe-mode` 단일 스트림 턴 `result` 완료 뒤 12초 동안 `prompt_suggestion` 프레임이 관측되지 않았다. 미검증 스키마 파서를 두지 않고 Tier 2에서 제외했으며, 설정 화면에서도 Claude 프로필의 `bridge` 토글은 노출되지 않는다(대신 Tier 1 1차 추출 + Tier 3 단발 격리 헬퍼 기본 지원).
-- **Antigravity (`agy acp`):** Step 1 실측(`6,593 ms`) 및 Paseo `0.22.1`·ACP `schema-v1.39.0`·`agy` `1.6.0` 재검증에서 호스트 네이티브 제안 API가 아직 없고, `session/fork`(`thought_level: "low"`) 호출 시 `cachedReadTokens: 0`(`0%` 프롬프트 캐시 재사용), 세션 훅 재실행, `5,777 ms` 지연(자동 마감 `3,500 ms` 초과), `agy conversations clean --yes` 이후 로컬 `brain/<forkId>/` 디렉터리 잔존이 확인되었다. 사용자 데이터 디렉터리를 플러그인이 직접 재귀 삭제하지 않고 타 공급자 토큰을 몰래 쓰지 않는 원칙에 따라 Tier 2와 Tier 3에서 모두 제외하고 **Tier 1(`extract-only`) 전용**으로 유지한다(데몬 데이터 폴더 원장에 기록된 세션 ID를 4중 가드로 회수하는 `server/ledger.ts`는 복구 안전장치로 유지한다).
+- **Antigravity (`agy acp`):** Step 1 실측(`6,593 ms`) 및 Paseo `0.22.1`·ACP `schema-v1.39.0`·`agy` `1.6.0` 재검증에서 호스트 네이티브 제안 API가 아직 없고, `session/fork`(`thought_level: "low"`) 호출 시 `cachedReadTokens: 0`(`0%` 프롬프트 캐시 재사용), 세션 훅 재실행, `5,777 ms` 지연(자동 마감 `5,500 ms` 초과), `agy conversations clean --yes` 이후 로컬 `brain/<forkId>/` 디렉터리 잔존이 확인되었다. 사용자 데이터 디렉터리를 플러그인이 직접 재귀 삭제하지 않고 타 공급자 토큰을 몰래 쓰지 않는 원칙에 따라 Tier 2와 Tier 3에서 모두 제외하고 **Tier 1(`extract-only`) 전용**으로 유지한다(데몬 데이터 폴더 원장에 기록된 세션 ID를 4중 가드로 회수하는 `server/ledger.ts`는 복구 안전장치로 유지한다).
 
 #### 4) 브리지 3대 안전 불변식
 
@@ -166,7 +170,7 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
 ### 3.1 소문자 구독 및 RPC 계약 (`shared/contracts.ts`)
 
 - 구독(`defineSubscription`):
-  - `suggestion.watch` (입력 `{ agentId: string, viewerId?: string, seq?: number, leaseMs?: number }`, 모든 식별자 길이 `1..256`, 서버는 구독 연결만으로 포커스 리스를 부여하지 않음, 이벤트 `SuggestionWatchEvent`)
+  - `suggestion.watch` (입력 `{ agentId: string, viewerId?: string, seq?: number, leaseMs?: number, clientVersion?: number }`, 모든 식별자 길이 `1..256`, 서버는 구독 연결만으로 포커스 리스를 부여하지 않음, 이벤트 `SuggestionWatchEvent`)
 - RPC(`defineRpc`):
   - `suggestion.accept` (입력 `{ agentId: string, epoch: number, suggestionId: string }`, 출력 `boolean`)
   - `suggestion.dismiss` (입력 `{ agentId: string, epoch: number, suggestionId: string }`, 출력 `boolean`)
@@ -177,7 +181,7 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
 
 ### 3.2 구독 이벤트 스키마, 실시간 무효화, 원자적 소비
 
-`SuggestionWatchEvent`는 `state` 판별 유니온으로 검증된다(`ready` 상태의 `text`는 계약 수준에서 `validSuggestion` 필터를 통과해야 한다).
+`SuggestionWatchEvent`는 `state` 판별 유니온과 단일 행 텍스트 구조 상한(`280` UTF-16 코드 유닛, 개행·제어 문자 금지)으로 검증된다. `clientVersion: 2` 미만(생략 시 1)은 초기·실시간 전송 시 기존 길이 제한을 넘는 제안만 `skipped(filtered)`로 받는다. 공유 이벤트와 진단은 유지한다.
 
 - 상태 종류: `"idle" | "cleared" | "dismissed" | "consumed" | "skipped" | "ready"`
 - 공통 헤더: `{ agentId, epoch, turnSeq, turnId }` (`turnId`는 `string | null`)
@@ -195,7 +199,7 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
 - **실행 전 가드 및 운영 한도:**
   - `agent.turn.after` 수신 후 `80 ms` 디바운스 뒤에 타임라인 꼬리와 `queue.list()`를 함께 조회해 `activeTurn`, `pendingPermissions`, `queue.held`, `queue.items` 중 하나라도 있으면 `busy`로 건너뛴다.
   - 동시 실행 상한은 호스트 전체 최대 `2`개, 공급자 프로필당 최대 `1`개이며, 중간에 취소(`abort`)되더라도 어댑터 실행이 완전히 정산될 때까지 슬롯을 유지한다.
-  - 빈도 상한은 프로필당 `10분` 최대 `12`회, 속도 제한(`429`) 수신 시 `Retry-After` 또는 최소 `5분` 휴지, 마감 초과가 연속 `3`회(또는 최근 `10`회 중 `4`회 이상) 발생하면 `10분` 동안 자동 Tier 2 및 Tier 3 호출을 차단하는 실행 전 서킷 브레이커(`circuit_open`)가 동작한다.
+  - 빈도 상한은 프로필당 `10분` 최대 `12`회, 속도 제한(`429`) 수신 시 `Retry-After`(최대 `1시간` 상한) 또는 최소 `5분` 휴지, 마감 초과가 연속 `3`회(또는 최근 `10`회 중 `4`회 이상) 발생하면 `10분` 동안 자동 Tier 2 및 Tier 3 호출을 차단하는 실행 전 서킷 브레이커(`circuit_open`)가 동작한다.
 
 ---
 
@@ -250,12 +254,12 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 
 ### 5.2 문자 체계별 품질 및 9개 언어 안전 필터 (`shared/filter.ts`)
 
-모든 계층의 후보는 `validSuggestion`을 통과해야만 표시되며(`SuggestionWatchEvent` 스키마에서도 강제), 위반 시 무표시(`filtered`) 처리한다.
+모든 계층의 후보는 `validSuggestion`을 통과해야만 표시되며(서버에서 문맥 필터와 함께 강제), 위반 시 무표시(`filtered`) 처리한다.
 
 - 개행·제어 문자가 없는 단일 행 문장이며 앞뒤 공백이 없을 것.
-- 유니코드 코드 포인트 길이: 한글·CJK 문자 비중이 절반 이상이면 **`6~80자`**, 그 외 문자 체계는 **`12~140자`**.
+- 유니코드 코드 포인트 길이: CJK는 2단위, 그 외는 1단위로 합계 12~192단위, 최대 160코드 포인트와 UTF-16 280단위를 적용한다. 순수 CJK는 6~96자, 그 외는 12~160자이며 프롬프트 권장은 각각 60자와 110자다.
 - 바깥 따옴표, 백틱, 슬래시 명령, CLI 플래그(`--...`, 유니코드 대시·따옴표·괄호 변형 포함), Unix/Windows 경로, 파이프·세미콜론, URL 및 도메인, 주요 셸·인프라 명령어 및 동명사·경동사·구동사 실행 지시, 고신뢰 시크릿 패턴을 포함하지 않을 것.
-- 9개 언어 단독 맞장구(`"네 계속해 주세요"`, `"Sounds good!"`, `"Continue"` 등)와 **9개 언어 고위험 행동 승인 어휘**(운영 배포·반영, 삭제·초기화, 강제 푸시, 결제·송금, 외부 고객 고지·문자·메일 발송, DB 마이그레이션·드롭)를 모두 차단하며, 동일 `turnId`의 복수 어시스턴트 메시지와 코드 블록 원문을 병합한 고위험 문맥에서는 순차·조건·보조용언 실행이 없는 단일 읽기 전용 검토 문장만 허용한다.
+- 9개 언어 단독 맞장구(`"네 계속해 주세요"`, `"Sounds good!"`, `"Continue"` 등)와 **9개 언어 고위험 행동 승인 어휘**(운영 배포·반영, 삭제·초기화, 강제 푸시, 결제·송금, 외부 고객 고지·문자·메일 발송, DB 마이그레이션·드롭)를 모두 차단하며, 재시작·병합·롤백도 탐지한다. 위험 문맥에서도 단일 읽기 요청(R)은 허용하며 일반 승인과 지시 참조(G)는 차단한다. 마지막 두 블록(코드 펜스 포함)에 위험이 없으면 권한·운영 대상이 없는 구체적인 개발 지시(S)와 로컬 추출(V)을 허용한다. 한국어 추출은 근거, 읽기·의견 수집, 목표 상태 절을 순서대로 각각 하나까지 보존한다. [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md)를 참고한다.
 
 ### 5.3 Paseo 9개 언어 지원과 결정론적 제안 언어 정책
 
@@ -271,7 +275,7 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 | 경로 | 기산점 | 확정 표시 마감 (초과 시 폐기 및 타임아웃 집계) |
 | --- | --- | --- |
 | Tier 1 (`extract-only` 로컬 추출, `ko`/`en`) | `agent.turn.after` 수신 시각 (기존 탭 최초 평가 시 구독 시작 시각) | `300 ms` |
-| Tier 2 (`in-session-bridge`: Codex, OpenCode v2) | `agent.turn.after` 수신 시각 (탭 복귀 `onSwitch` 추론 시 포커스 시각) | `3,500 ms` |
+| Tier 2 (`in-session-bridge`: Codex, OpenCode v2) | `agent.turn.after` 수신 시각 (탭 복귀 `onSwitch` 추론 시 포커스 시각) | `5,500 ms` |
 | Tier 3 (`isolated-helper`: Claude Code, 기본 Codex) | `agent.turn.after` 수신 시각 (탭 복귀 `onSwitch` 추론 시 포커스 시각) | `6,500 ms` |
 | 수동 요청 (`request` 액션 / `suggestion.request` RPC) | RPC 수신 시각 | `8,000 ms` |
 
@@ -286,7 +290,7 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 | Antigravity Tier 2 (`agy acp` `session/fork`) | `session/fork` `9 ms`이나 생성 응답 `6,593 ms`, `agy conversations clean` 후에도 로컬 `brain/` 하위 로그 파일 잔존 | 사용자 데이터 폴더 직접 삭제 금지 원칙에 따라 Tier 1(`extract-only`) 전용 유지 |
 | Desktop 렌더러 키보드 및 DOM (`S1-0`) | `textarea[data-composer-input]`, `workspace-pane-*`, `workspace-tab-agent_*`, `#overlay-root` 확인, `Mod+Alt+Enter`/`Backspace`/`/` 미충돌 확인 | 공식 단축키 3종 등록, Desktop/Web 빈 입력창 네이티브 `placeholder` 기본 표시 및 기기별 `Tab` 전용 수락(`tab: true`, `Escape` 비개입, 잘림·모호 시 푸터 카드 폴백) 적용 |
 
-### 6.3 구현 및 공개 배포 검증 현황 (`v0.1.1`)
+### 6.3 구현 및 공개 배포 검증 현황 (`v0.1.2`)
 
-- **완료된 구현 및 자동화 검증:** `v0.1.0` 스캐폴딩, CI/OIDC Release 워크플로, Tier 1(`ko`/`en`), Tier 2(Codex, OpenCode v2 브리지), Tier 3(Claude Code, 기본 Codex 격리 헬퍼 및 표준 절대 경로 지원), 인과 순번 포커스 확인 코디네이터 및 원장 회수기, Desktop/Web 네이티브 `placeholder` 인라인 표시와 `Tab` 전용 수락 레이어(Paseo `0.22.1` 셀렉터 호환 확인), 모바일·폴백 푸터 카드·설정·9개 언어 진단 및 UI 번역, 12개 스위트 자동화 테스트 통과 완료([CIR-001](cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-002](cir/CIR-002-suggestion-lifecycle.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md), [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md)).
-- **로컬 실사용 및 공개 배포 검증:** Paseo `0.22.1` 데몬 로컬 설치(`paseo plugin install`), 한국어·영어 스크린샷 준비, GitHub Release OIDC Trusted Publishing 검증 배포(`v0.1.1`) 완료.
+- **완료된 구현 및 자동화 검증:** `v0.1.0` 스캐폴딩, CI/OIDC Release 워크플로, Tier 1(`ko`/`en`), Tier 2(Codex 네이티브 턴 대조 및 `proto: 2` 브리지, OpenCode v2 브리지), Tier 3(Claude Code, 기본 Codex 격리 헬퍼 및 표준 절대 경로 지원), 인과 순번 포커스 확인 코디네이터 및 원장 회수기, Desktop/Web 네이티브 `placeholder` 인라인 표시와 `Tab` 전용 수락 레이어(Paseo `0.22.1` 셀렉터 호환 확인), 모바일·폴백 푸터 카드·설정·9개 언어 안전 필터·진단 및 UI 번역, 12개 스위트 자동화 테스트 통과 완료([CIR-001](cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-002](cir/CIR-002-suggestion-lifecycle.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md), [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md), [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md)).
+- **로컬 실사용 및 공개 배포 검증:** Paseo `0.22.1` 데몬 로컬 설치·리로드 및 실제 `codex app-server` `thread/sample` 라이브 샘플링 검증, 한국어·영어 스크린샷 준비, GitHub Release OIDC Trusted Publishing 검증 배포(`v0.1.1`~`v0.1.2`).

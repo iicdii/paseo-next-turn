@@ -72,15 +72,27 @@ async function fixture(
   child.stderr.pipe(process.stderr, { end: false });
   const output = () => Buffer.concat(chunks);
   await until(() => bridge.has(base, "agent"));
-  const predict = (
+  const raw = (
     prompt: string,
     signal = new AbortController().signal,
-    turn: string | null = "turn",
-  ) => bridge.predict(base, "agent", "s/1", turn, prompt, signal);
+    lastAssistantMessageId: string | null = null,
+  ) => bridge.predict(base, "agent", "s/1", { lastAssistantMessageId }, prompt, signal);
+  const predict = async (...args: Parameters<typeof raw>) => {
+    const result = await raw(...args);
+    if (result.kind === "rate_limit") return { error: result.kind, retryAfterMs: result.retryAfterMs };
+    return result.kind === "suggestion" ? result.text : null;
+  };
+  const anchor = async () => {
+    const length = output().length;
+    child.stdin.write('{"method":"anchor"}\n');
+    await until(() => output().subarray(length).includes("turn/completed"));
+    return output().subarray(length);
+  };
+  if (code === codex) await anchor();
   return {
     child,
     output,
-    predict,
+    predict, raw, anchor,
     closed,
     adapter: inSessionBridge(() => bridge),
     disconnect: () => bridge.dispose(),
@@ -98,10 +110,14 @@ let held, ackOnly, originalFirst;
 lines.on("line",line=>{
   const {id,method,params:p}=JSON.parse(line);
   const reply=x=>console.log(JSON.stringify(x));
-  if(method==="thread/sample"){
+  if(method==="anchor"){
+    const params={threadId:"s/1",turn:{id:"turn",status:"completed"}};
+    reply({method:"turn/started",params});
+    reply({method:"turn/completed",params});
+  } else if(method==="thread/sample"){
     if(!/^nt-/.test(id)||p.threadId!=="s/1"||p.expectedTurnId!=="turn"||p.effort!=="low"||p.disableMcp!==true)process.exit(2);
     reply({method:"thread/sample/textDelta",params:{requestId:id,delta:"private"}});
-    if(p.prompt==="wait"||p.prompt==="original-first"||p.prompt==="ack-only"){held=id;originalFirst=p.prompt==="original-first";ackOnly=p.prompt==="ack-only";console.log("held");return;}
+    if(p.prompt==="wait"||p.prompt==="original-first"||p.prompt==="ack-only"){held=id;originalFirst=p.prompt==="original-first";ackOnly=p.prompt==="ack-only";reply({held:true});return;}
     if(p.prompt==="late" && held){
       reply({method:"thread/sample/textDelta",params:{requestId:held,delta:"late-private"}});
       reply({id:held,error:{code:-32603}});
@@ -118,7 +134,7 @@ lines.on("line",line=>{
     if(originalFirst)reply({id:held,error:{code:-32603}});
     reply({id,result:{}});
     if(!ackOnly&&!originalFirst)reply({id:held,error:{code:-32603}});
-    console.log("cancelled");
+    reply({cancelled:true});
   } else if(method==="quit")process.exit(17);
   else {
     process.stdout.write(Buffer.from([255,0,10]));
@@ -133,8 +149,9 @@ test(
     const f = await fixture(t, "codex", codex, "0");
     const line =
       ' { "method":"thread/sample/textDelta","params":{"requestId":"main"} }';
-    const expected = [Buffer.from('["0",false]\n')];
-    async function send() {
+    const expected = [f.output()];
+    assert.ok(expected[0].toString().startsWith('["0",false]\n'));
+    async function send(connected = true) {
       f.child.stdin.write(line + "\n");
       expected.push(
         Buffer.from([255, 0, 10]),
@@ -142,26 +159,30 @@ test(
       );
       await until(() => f.output().length >= Buffer.concat(expected).length);
       assert.deepEqual(f.output(), Buffer.concat(expected));
+      if (!connected) return;
+      assert.deepEqual(await f.raw("no"), { kind: "unavailable", cause: "no_turn_anchor", spent: "none" });
+      expected.push(await f.anchor());
     }
     await send();
     assert.equal(await f.predict("ok"), "ok");
     for (const p of ["error", " "]) assert.equal(await f.predict(p), null);
-    assert.equal(await f.predict("no", undefined, null), null);
+    assert.equal(await f.predict("no", undefined, null), "no");
     const abort = new AbortController();
     const job = f.predict("wait", abort.signal);
     await until(() => f.output().includes("held"));
     abort.abort();
     assert.equal(await job, null);
-    expected.push(Buffer.from("held\ncancelled\n"));
+    expected.push(Buffer.from('{"held":true}\n{"cancelled":true}\n'));
     await until(() => f.output().includes("cancelled"));
     const interrupted = f.predict("original-first");
-    await until(() => f.output().toString().endsWith("cancelled\nheld\n"));
+    await until(() => f.output().toString().endsWith('{"cancelled":true}\n{"held":true}\n'));
     await f.disconnect();
     assert.equal(await interrupted, null);
-    expected.push(Buffer.from("held\ncancelled\n"));
+    expected.push(Buffer.from('{"held":true}\n{"cancelled":true}\n'));
     await until(() => f.output().length >= Buffer.concat(expected).length);
-    await send();
+    await send(false);
     await f.restart();
+    expected.push(await f.anchor());
     const route = {
       base: "codex",
       profile: "codex",
@@ -184,7 +205,7 @@ test(
       deadline: Date.now() + f.adapter.timeoutMs,
       signal: new AbortController().signal,
     });
-    assert.match(String(prompt), /formal Korean/);
+    assert.match(JSON.stringify(prompt), /formal Korean.*60.*110.*96.*160/);
     await send();
     f.child.stdin.write('{"method":"quit"}\n');
     assert.equal((await f.closed)[0], 17);
@@ -206,6 +227,8 @@ test(
         if(req.url!=="/api/session/s%2F1/generate"||req.method!=="POST"||
           req.headers.authorization!=="Basic "+Buffer.from("opencode:fixture").toString("base64")||
           req.headers["content-type"]!=="application/json")return res.writeHead(401).end();
+        if(data==='{"prompt":"error"}')return res.writeHead(500).end();
+        if(data==='{"prompt":"blank"}')return res.end(JSON.stringify({data:{text:" "}}));
         if(data==='{"prompt":"rate"}')return res.writeHead(429,{"Retry-After":"390"}).end("private");
         if(data==='{"prompt":"date"}')return res.writeHead(429,{"Retry-After":new Date(Date.now()+450000).toUTCString()}).end();
         if(data==='{"prompt":"hold"}'){
@@ -225,6 +248,8 @@ test(
       error: "rate_limit",
       retryAfterMs: 390000,
     });
+    assert.deepEqual(await f.raw("blank"), { kind: "empty" });
+    assert.deepEqual(await f.raw("error"), { kind: "unavailable", cause: "harness_error", spent: "unknown" });
     const result = await f.predict("date");
     assert.ok(
       result &&
@@ -314,7 +339,7 @@ test("open hook respects existing wraps, background, history and No-Go providers
   ])
     assert.equal(await call(o), undefined);
   assert.equal(reads, 0);
-  assert.equal(inSessionBridge(() => undefined).timeoutMs, 3500);
+  assert.equal(inSessionBridge(() => undefined).timeoutMs, 5500);
   assert.equal((await call())?.wrap?.[0], process.execPath);
   for (const base of ["claude", "antigravity", "custom-provider"])
     assert.equal(await call({}, base), undefined);
@@ -367,7 +392,9 @@ test(
 
 test("Codex rejects stale source turns", async (t) => {
   const f = await fixture(t, "codex", codex);
-  assert.equal(await f.predict("stale"), null);
+  assert.deepEqual(await f.raw("stale"), { kind: "unavailable", cause: "stale_turn", spent: "unknown" });
+  assert.equal(await f.predict("ok"), null);
+  await f.anchor();
   assert.equal(await f.predict("ok"), "ok");
   f.child.stdin.end();
   await f.closed;
@@ -384,7 +411,8 @@ test("Codex IPC exposes only sanitized rate limit metadata", async (t) => {
       error: "rate_limit",
       retryAfterMs,
     });
-  assert.equal(f.output().toString(), "[null,false]\n");
+  assert.ok(f.output().toString().startsWith("[null,false]\n"));
+  assert.doesNotMatch(f.output().toString(), /nt-|private/);
   f.child.stdin.end();
   await f.closed;
 });
@@ -443,6 +471,7 @@ test(
     f.child.stdin.write('{"method":"host"}\n');
     await until(() => f.output().includes("host") || f.child.exitCode !== null);
     assert.ok(f.output().includes("host"));
+    await f.anchor();
     assert.equal(await f.predict("ok"), "ok");
     f.child.stdin.end();
     await f.closed;
@@ -495,7 +524,7 @@ test(
     );
     const send = (packet: object) =>
       socket.write(JSON.stringify(packet) + "\n");
-    send({ type: "hello", base: "codex", agent: "a" });
+    send({ type: "hello", base: "codex", agent: "a", proto: 2 });
     await until(() => bridge.has("codex", "a"));
     const api = {
       config: { get: async () => ({ config: { providers: {} } }) },
@@ -596,15 +625,15 @@ test(
     });
     const lines = createInterface({ input: socket });
     socket.write(
-      JSON.stringify({ type: "hello", agent: "a", base: "codex" }) + "\n",
+      JSON.stringify({ type: "hello", agent: "a", base: "opencode" }) + "\n",
     );
-    await until(() => bridge.has("codex", "a"));
+    await until(() => bridge.has("opencode", "a"));
     const predict = (signal: AbortSignal) =>
-      bridge.predict("codex", "a", "s", "t", "prompt", signal);
+      bridge.predict("opencode", "a", "s", undefined, "prompt", signal);
     const legacy = predict(new AbortController().signal);
     const { id } = JSON.parse((await once(lines, "line"))[0]);
     socket.write(JSON.stringify({ id, text: "legacy" }) + "\n");
-    assert.equal(await legacy, "legacy");
+    assert.deepEqual(await legacy, { kind: "suggestion", text: "legacy" });
     for (const close of [false, true]) {
       const abort = new AbortController();
       const pending = predict(abort.signal);
@@ -613,7 +642,7 @@ test(
       abort.abort();
       await once(lines, "line");
       if (close) socket.destroy();
-      assert.equal(await pending, null);
+      assert.equal((await pending).kind, "unavailable");
       const elapsed = Date.now() - start;
       assert.ok(
         close ? elapsed < 1400 : elapsed >= 1490 && elapsed < 2500,
@@ -622,3 +651,271 @@ test(
     }
   },
 );
+
+const nativeHarness = String.raw`
+const threadId = "s/1";
+const reply = frame => console.log(JSON.stringify(frame));
+let mode, samples = 0;
+require("node:readline").createInterface({input:process.stdin}).on("line", line => {
+  const {method,id,params} = JSON.parse(line);
+  if (method === "thread/sample/cancel" && mode.cancelError)
+    return reply({id,error:{code:-32600}});
+  if (method === "thread/sample") {
+    samples++;
+    if (params.expectedTurnId !== mode.native) process.exit(3);
+    if (mode.delta) reply({method:"thread/sample/textDelta",params:{requestId:id,delta:"private"}});
+    if (mode.hold) return reply({waiting:true});
+    if (mode.error) return reply({id,error:mode.error});
+    return reply({id,result:{sourceTurnId:mode.native,text:"Please add regression tests."}});
+  }
+  if (method === "thread/sample/cancel") return reply({id,result:{}});
+  mode = params;
+  const turn = {id:mode.native,status:mode.status ?? "completed"};
+  const item = {type:"agentMessage",id:mode.message};
+  if (method === "thread/resume") {
+    reply({id,result:{thread:{id:threadId,turns:[{...turn,items:[item]}]},initialTurnsPage:mode.page}});
+  } else if (method === "live") {
+    reply({method:"turn/started",params:{threadId,turn}});
+    for (const message of mode.messages ?? [item.id])
+      reply({method:"item/completed",params:{threadId,turnId:turn.id,item:{...item,id:message}}});
+    reply({method:"turn/completed",params:{threadId,turn}});
+    if (mode.blank) process.stdout.write("\n  \t\r\n");
+  } else reply({method,params});
+  reply({marker:id,samples});
+});
+`;
+
+async function nativeSession(t: TestContext) {
+  const f = await fixture(t, "codex", nativeHarness);
+  let serial = 0, helpers = 0, message = "msg_1";
+  const api = {
+    config: { get: async () => ({ config: { providers: {} } }) },
+    providers: { snapshot: async () => ({ entries: [{ provider: "codex", launchWrap: true }] }) },
+  } as unknown as Api;
+  const c = new Coordinator(async () => nextTurnSettings.schema.parse({}), [
+    f.adapter, { tier: 3, timeoutMs: 6500, predict: async () => {
+      helpers++;
+      return "Please check the results.";
+    } },
+  ], async () => ({
+    agentId: "agent", sessionId: "s/1", turnId: "codex-turn-1", lastAssistantMessageId: message,
+    profile: "codex", model: "m", users: ["Please check the tests."], answer: "Done.",
+  }));
+  t.after(() => c.dispose());
+  c.watch("agent", "v", async () => {}, api);
+  c.presence("agent", "v", 180000, api);
+  return {
+    ...f,
+    helpers: () => helpers,
+    request: async (token = "msg_1") => {
+      message = token;
+      return await c.request("agent", api) ? "ready" : c.diagnostics[0].reason;
+    },
+    send: async (method: string, options = {}) => {
+      const id = ++serial;
+      const params = { threadId: "s/1", native: "01900000-0000-7000-8000-000000000001",
+        message: "msg_1", ...options };
+      const line = JSON.stringify({ method, id, params });
+      f.child.stdin.write(line.slice(0, 9));
+      f.child.stdin.write(line.slice(9) + "\n");
+      await until(() => f.output().includes('"marker":' + id + ','));
+      return JSON.parse(f.output().toString().trim().split("\n").at(-1)!).samples;
+    },
+  };
+}
+
+test("native completion binds a synthetic host turn and rejects stale or interrupted history", async t => {
+  const f = await nativeSession(t);
+  await f.send("live");
+  assert.equal(await f.request(), "ready");
+  assert.equal(await f.send("live", { message: "msg_2", native: "second" }), 1);
+  assert.equal(await f.request(), "busy");
+  for (const status of ["failed", "interrupted"]) {
+    assert.equal(await f.send("live", { status }), 1);
+    assert.equal(await f.request(), "busy");
+  }
+  assert.equal(f.helpers(), 0);
+  await f.send("live", { hold: true });
+  const pending = f.raw("hold");
+  await until(() => f.output().includes("waiting"));
+  await f.send("thread/rollback");
+  assert.deepEqual(await pending, { kind: "unavailable", cause: "stale_turn", spent: "unknown" });
+});
+
+test("resume needs the last message, unpaginated history and an observed request", async t => {
+  const f = await nativeSession(t);
+  await f.send("thread/resume", { page: {} });
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 1);
+  await f.send("thread/resume", { message: "msg_last" });
+  assert.equal(await f.request("msg_last"), "ready");
+  assert.equal(f.helpers(), 1);
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 2);
+  assert.equal(await f.send("thread/closed"), 1);
+});
+
+test("only proven preflight errors allow fallback and permanent rejection latches until hello", async t => {
+  const f = await nativeSession(t);
+  const error = { code: -32600, message: "thread/sample requires experimentalApi capability" };
+  for (const options of [{error:{code:-32600}}, {error,delta:true}, {error:{...error,data:{statusCode:500}}}]) {
+    await f.send("live", options);
+    assert.equal(await f.request(), "unavailable");
+    assert.equal(f.helpers(), 0);
+  }
+  await f.send("live", { error });
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 1);
+  assert.equal(await f.send("live"), 4);
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 2);
+  await f.disconnect();
+  await f.restart();
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 2);
+  assert.doesNotMatch(f.output().toString(), /private|nt-/);
+});
+
+test("latest-turn rejection invalidates immediately and latches only after three", async t => {
+  const f = await nativeSession(t);
+  for (let i = 0; i < 3; i++) {
+    await f.send("live", { error: { code: -32600, message: "sample source turn must be the latest finished turn" } });
+    assert.equal(await f.request(), "busy");
+    assert.equal(f.helpers(), 0);
+  }
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 1);
+});
+
+test("legacy Codex is bypassed and a lost v2 request is never retried", async t => {
+  const bridge = await startBridge(await directory(t));
+  t.after(() => bridge.dispose());
+  const socket = connect(bridge.address);
+  t.after(() => { socket.destroy(); });
+  const hello = { type: "hello", agent: "a", base: "codex" };
+  socket.write(JSON.stringify(hello) + "\n");
+  const api = {
+    config: { get: async () => ({ config: { providers: {} } }) },
+    providers: { snapshot: async () => ({ entries: [{ provider: "codex", launchWrap: true }] }) },
+  } as unknown as Api;
+  let count = 0;
+  const c = new Coordinator(async () => nextTurnSettings.schema.parse({}), [
+    inSessionBridge(() => bridge), { tier: 3, timeoutMs: 6500, predict: async () => {
+      count++;
+      return "Please check the results.";
+    } },
+  ], async () => ({ agentId:"a", sessionId:"s", turnId:null, profile:"codex",
+    model:"m", users:["Please check the tests."], answer:"Done." }));
+  t.after(() => c.dispose());
+  c.watch("a", "v", async () => {}, api);
+  c.presence("a", "v", 180000, api);
+  await wait(30);
+  assert.equal(bridge.has("codex", "a"), false);
+  assert.ok(await c.request("a", api));
+  assert.equal(count, 1);
+  assert.equal(socket.bytesRead, 0);
+  const next = connect(bridge.address);
+  t.after(() => { next.destroy(); });
+  next.write(JSON.stringify({ ...hello, proto:2 }) + "\n");
+  await until(() => bridge.has("codex", "a"));
+  next.once("data", () => next.destroy());
+  assert.equal(await c.request("a", api), false);
+  assert.equal(c.diagnostics[0].reason, "unavailable");
+  assert.equal(count, 1);
+});
+
+test("a delayed completion never replaces a newer anchor and a partial host frame prevents dispatch", async t => {
+  const f = await nativeSession(t);
+  await f.send("live");
+  await f.send("turn/completed", { turn: { id: "old", status: "completed" } });
+  assert.deepEqual(await f.raw("test"), {kind:"unavailable", cause:"no_turn_anchor", spent:"none"});
+  await f.send("live");
+  f.child.stdin.write('{"method":"test",');
+  await wait(50);
+  assert.deepEqual(await f.raw("test"), {kind:"unavailable", cause:"backpressure", spent:"none"});
+  f.child.stdin.write('"params":{},"id":99}\n');
+  await until(() => f.output().includes('"marker":99,"samples":0'));
+});
+
+test("an idle rejection never latches and a missing source can fall back", async t => {
+  const f = await nativeSession(t);
+  for (let i = 0; i < 4; i++) {
+    await f.send("live", { error: { code: -32600, message: "sample source must be idle" } });
+    assert.equal(await f.request(), "busy");
+  }
+  await f.send("live", { error: { code: -32600, message: "thread/sample requires a loaded source" } });
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 1);
+  await f.send("live", { error: { code: -32600, message: "sample source must be a persistent root thread" } });
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 2);
+  await f.send("live");
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 2);
+});
+
+test("long live turns correlate the latest 64 messages and refresh repeated IDs", async t => {
+  const f = await nativeSession(t);
+  const messages = Array.from({length: 70}, (_, i) => "m" + (i + 1));
+  await f.send("live", {messages});
+  assert.equal(await f.request("m70"), "ready");
+  assert.equal(f.helpers(), 0);
+  assert.equal(await f.request("m6"), "busy");
+  assert.equal(await f.send("live", {messages: [...messages, "m7", "m71"]}), 1);
+  assert.equal(await f.request("m7"), "ready");
+  assert.equal(await f.request("m8"), "busy");
+  assert.equal(await f.send("live", {messages: []}), 2);
+  assert.deepEqual(await f.raw("test", undefined, "m70"),
+    {kind: "unavailable", cause: "no_turn_anchor", spent: "none"});
+  assert.equal(await f.request("m70"), "ready");
+  assert.equal(f.helpers(), 1);
+});
+
+test("blank lines pass through without invalidating a completed turn", async t => {
+  const f = await nativeSession(t);
+  await f.send("live", {blank: true});
+  assert.ok(f.output().includes("\n  \t\r\n"));
+  assert.equal(await f.request(), "ready");
+  assert.equal(f.helpers(), 0);
+});
+
+test("unanchored retries preserve the mismatch counter until a successful sample", async t => {
+  const f = await nativeSession(t);
+  const error = {code: -32600, message: "sample source turn must be the latest turn"};
+  for (const count of [2, 3]) {
+    for (let i = 0; i < count; i++) {
+      await f.send("live", {error});
+      assert.equal(await f.request(), "busy");
+      if (i < count - 1)
+        assert.deepEqual(await f.raw("test"), {kind:"unavailable", cause:"no_turn_anchor", spent:"none"});
+    }
+    await f.send("live");
+    assert.equal(await f.request(), "ready");
+    assert.equal(f.helpers(), count === 3 ? 1 : 0);
+  }
+});
+
+test("failed cancellation acknowledgements release capacity after grace", {timeout: 8000}, async t => {
+  const f = await nativeSession(t);
+  await f.send("live", {hold: true, cancelError: true});
+  const aborts = Array.from({length: 64}, () => new AbortController());
+  const held = aborts.map(a => f.raw("hold", a.signal));
+  await until(() => f.output().toString().split('"waiting":true').length === 65);
+  for (const abort of aborts) abort.abort();
+  await Promise.all(held);
+  await wait(250);
+  await f.send("live");
+  assert.equal((await f.raw("test")).kind, "suggestion");
+  assert.doesNotMatch(f.output().toString(), /nt-|32600/);
+});
+
+test("fragmented and oversized lines preserve bytes, CRLF and the final fragment", {timeout: 10000}, async t => {
+  const f = await fixture(t, "codex", "process.stdin.pipe(process.stdout)");
+  const data = Buffer.from('{"body":"' + "x".repeat(1024 * 1024) + '"}\r\n' +
+    '{"body":"' + "y".repeat(8 * 1024 * 1024) + '"}\n\n{}\r\n{"tail":');
+  for (let i = 0; i < data.length; i += 16384)
+    if (!f.child.stdin.write(data.subarray(i, i + 16384))) await once(f.child.stdin, "drain");
+  f.child.stdin.end();
+  await f.closed;
+  assert.ok(f.output().equals(data));
+});

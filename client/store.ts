@@ -205,6 +205,7 @@ export class Store {
       cancelOpening = focused ? onBlur : undefined;
       if (focused) arm();
       const input = {
+        clientVersion: 2,
         agentId,
         viewerId,
         seq: ++this.seq,

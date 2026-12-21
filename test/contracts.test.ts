@@ -185,7 +185,7 @@ test("manual request renews atomically and rechecks focus after watch readiness"
   assert.equal(calls.length, 1);
   connecting.ready();
   await first;
-  assert.deepEqual(calls, [manual, ["suggestion.request", { ...connecting.input, leaseMs: 180000, seq: 6 }]]);
+  assert.deepEqual(calls, [manual, ["suggestion.request", { agentId: "a", viewerId: connecting.input.viewerId, leaseMs: 180000, seq: 6 }]]);
   const next = viewer.begin();
   const second = store.run(client, "a", "request");
   blur();
@@ -258,7 +258,7 @@ test("initial lease expires locally, coalesces pending renewals and tracks focus
   const viewer = store.viewer(client, "a", "v");
   const blur = store.beacon(Symbol(), "a", true);
   const first = viewer.begin();
-  assert.deepEqual(first.input, { agentId: "a", viewerId: "v-1", seq: 1, leaseMs: 0 });
+  assert.deepEqual(first.input, { clientVersion: 2, agentId: "a", viewerId: "v-1", seq: 1, leaseMs: 0 });
   first.ready();
   assert.deepEqual(calls.splice(0), ["suggestion.presence"]);
   t.mock.timers.tick(179999);
@@ -277,7 +277,7 @@ test("initial lease expires locally, coalesces pending renewals and tracks focus
   assert.equal(calls.pop(), "suggestion.release");
   losing.ready();
   const gaining = viewer.begin();
-  assert.deepEqual(gaining.input, { agentId: "a", viewerId: "v-4", seq: 9, leaseMs: 0 });
+  assert.deepEqual(gaining.input, { clientVersion: 2, agentId: "a", viewerId: "v-4", seq: 9, leaseMs: 0 });
   const blurAgain = store.beacon(Symbol(), "a", true);
   gaining.ready();
   assert.deepEqual(calls.slice(2), ["suggestion.release", "suggestion.presence"]);
@@ -374,7 +374,7 @@ test("queued manual request accepts intervening ready, explicit regeneration nam
   await pending;
   assert.deepEqual(calls, []);
   await store.run(client, "a", "request");
-  assert.deepEqual(calls, [{ ...first.input, leaseMs: 180000, seq: 2, replaceSuggestionId: "s" }]);
+  assert.deepEqual(calls, [{ agentId: "a", viewerId: first.input.viewerId, leaseMs: 180000, seq: 2, replaceSuggestionId: "s" }]);
   viewer.disconnect();
   assert.notEqual(viewer.begin().input.viewerId, first.input.viewerId);
 });
@@ -428,4 +428,16 @@ test("all viewer messages support legacy or nonnegative integer sequence numbers
     for (const seq of [0, 42]) assert.equal(input.parse({ ...message, seq }).seq, seq);
     for (const seq of [-1, 0.5, "1"]) assert.throws(() => input.parse({ ...message, seq }));
   }
+});
+
+test("watch v2 validates structure separately from the server quality policy", () => {
+  const input = c.suggestionWatchSub.input;
+  for (const clientVersion of [0, 1.5, "2"])
+    assert.throws(() => input.parse({agentId: "a", clientVersion}));
+  assert.equal(input.parse({agentId: "a", clientVersion: 2}).clientVersion, 2);
+  const ready = { state: "ready", epoch: 1, turnSeq: 1, turnId: null,
+    agentId: "a", suggestionId: "s", tier: 1 };
+  for (const text of ["", " abc", "abc ", "a\nb", "a\u2028b", "a\u200bb", "a\0b", "a".repeat(281)])
+    assert.throws(() => c.SuggestionWatchEvent.parse({ ...ready, text }));
+  assert.ok(c.SuggestionWatchEvent.safeParse({ ...ready, text: "a".repeat(280) }).success);
 });

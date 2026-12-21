@@ -13,6 +13,7 @@ import {
 import { createServer, connect, type Socket } from "node:net";
 import { delimiter, isAbsolute, join } from "node:path";
 import { once } from "node:events";
+import { normalizeOutcome, type PredictionOutcome as Reply } from "../adapters/types.ts";
 import { buildBridgeScript } from "./cli.ts";
 
 const probe = [
@@ -156,7 +157,7 @@ async function clearStale(path: string) {
   }
 }
 
-type Reply = string | null | { error: "rate_limit"; retryAfterMs: number };
+const lost: Reply = { kind: "unavailable", cause: "transport_lost", spent: "unknown" };
 export type Bridge = Awaited<ReturnType<typeof startBridge>>;
 export async function startBridge(dir: string) {
   const script = await materialize(dir);
@@ -169,7 +170,14 @@ export async function startBridge(dir: string) {
     await clearStale(address);
   }
   const sockets = new Set<Socket>();
-  const agents = new Map<string, Socket>();
+  const agents = new Map<string, { socket: Socket; proto: number }>();
+  const bridgeDown = new Set<string>();
+  const mismatchCount = new Map<string, number>();
+  function connected(base: string, key: string) {
+    const entry = agents.get(key);
+    return entry?.socket.writable && !bridgeDown.has(key) &&
+      entry.proto >= (base === "codex" ? 2 : 1) ? entry.socket : undefined;
+  }
   const pending = new Map<
     string,
     { socket: Socket; finish: (reply: Reply) => void }
@@ -182,9 +190,13 @@ export async function startBridge(dir: string) {
     socket.on("error", () => socket.destroy());
     socket.on("close", () => {
       sockets.delete(socket);
-      if (agents.get(key) === socket) agents.delete(key);
+      if (agents.get(key)?.socket === socket) {
+        agents.delete(key);
+        bridgeDown.delete(key);
+        mismatchCount.delete(key);
+      }
       for (const job of pending.values())
-        if (job.socket === socket) job.finish(null);
+        if (job.socket === socket) job.finish(lost);
     });
     socket.on("data", (chunk) => {
       buf += chunk;
@@ -200,7 +212,9 @@ export async function startBridge(dir: string) {
             ["codex", "opencode"].includes(packet.base)
           ) {
             key = packet.base + ":" + packet.agent;
-            agents.set(key, socket);
+            agents.set(key, { socket, proto: Number.isSafeInteger(packet.proto) ? packet.proto : 1 });
+            bridgeDown.delete(key);
+            mismatchCount.delete(key);
           } else {
             const job = pending.get(packet.id);
             // Older wrappers return a result without a type discriminator.
@@ -213,21 +227,33 @@ export async function startBridge(dir: string) {
               (result || packet.type === "cancelled")
             ) {
               if (packet.type === "cancelled") {
-                job.finish(null);
+                job.finish(lost);
                 continue;
               }
-              if (packet.error === "rate_limit") {
+              let reply: Reply;
+              if (packet.error === "rate_limit" || packet.outcome === "rate_limit") {
                 const ms = packet.retryAfterMs;
-                job.finish({
-                  error: "rate_limit",
-                  retryAfterMs:
-                    Number.isSafeInteger(ms) && ms >= 0 ? ms : 300000,
-                });
+                reply = normalizeOutcome({ retryAfterMs: Number.isSafeInteger(ms) && ms >= 0 ? ms : 300000 });
+              } else if (packet.outcome === "unavailable") {
+                const { cause, spent } = packet;
+                reply = { kind: "unavailable", cause, spent:
+                  spent === "none" && ["not_connected", "no_turn_anchor", "legacy_wrapper",
+                    "backpressure", "protocol_error", "stale_turn"].includes(cause) ? "none" : "unknown" };
               } else {
-                job.finish(
-                  typeof packet.text === "string" ? packet.text : null,
-                );
+                reply = normalizeOutcome(typeof packet.text === "string" ? packet.text : null);
               }
+              if (agents.get(key)?.socket === socket) {
+                if (reply.kind === "unavailable" && reply.cause === "protocol_error" && packet.latch === true)
+                  bridgeDown.add(key);
+                if (reply.kind === "unavailable" && reply.cause === "stale_turn" && packet.anchorMismatch === true) {
+                  const count = (mismatchCount.get(key) ?? 0) + 1;
+                  mismatchCount.set(key, count);
+                  if (count >= 3) bridgeDown.add(key);
+                } else if (reply.kind === "suggestion" || reply.kind === "empty") {
+                  mismatchCount.delete(key);
+                }
+              }
+              job.finish(reply);
             }
           }
         } catch {
@@ -242,7 +268,7 @@ export async function startBridge(dir: string) {
   await once(server, "listening");
   async function dispose() {
     for (const socket of sockets) socket.destroy();
-    for (const job of pending.values()) job.finish(null);
+    for (const job of pending.values()) job.finish(lost);
     agents.clear();
     await new Promise<void>((done) => server.close(() => done()));
   }
@@ -257,43 +283,42 @@ export async function startBridge(dir: string) {
     address,
     dispose,
     has: (base: string, agent: string) =>
-      !!agents.get(base + ":" + agent)?.writable,
+      !!connected(base, base + ":" + agent),
     predict(
       base: string,
       agent: string,
       sessionId: string,
-      turnId: string | null,
+      metadata: { lastAssistantMessageId?: string | null } | undefined,
       prompt: string,
       signal: AbortSignal,
     ) {
       return new Promise<Reply>((resolve) => {
-        const socket = agents.get(base + ":" + agent);
-        if (
-          !socket?.writable ||
-          signal.aborted ||
-          !sessionId ||
-          (base === "codex" && !turnId)
-        )
-          return resolve(null);
+        const key = base + ":" + agent;
+        const socket = connected(base, key);
+        if (!socket || signal.aborted || !sessionId)
+          return resolve({ kind: "unavailable", cause: agents.get(key)?.proto === 1 && base === "codex"
+            ? "legacy_wrapper" : "not_connected", spent: "none" });
+        const token = metadata?.lastAssistantMessageId;
+        const lastAssistantMessageId = typeof token === "string" && token.length <= 256 ? token : null;
         const id = "nt-" + randomUUID();
         let cancelTimer: ReturnType<typeof setTimeout> | undefined;
         function finish(reply: Reply) {
           if (!pending.delete(id)) return;
           clearTimeout(cancelTimer);
           signal.removeEventListener("abort", abort);
-          resolve(signal.aborted ? null : reply);
+          resolve(signal.aborted ? lost : reply);
         }
         function abort() {
           // Keep the adapter's concurrency slot until the wrapper settles.
           // Pre-ack wrappers may remain silent after a cancellation.
-          cancelTimer = setTimeout(() => finish(null), 1500);
+          cancelTimer = setTimeout(() => finish(lost), 1500);
           if (socket?.writable)
             socket.write(JSON.stringify({ type: "cancel", id }) + "\n");
         }
         pending.set(id, { socket, finish });
         signal.addEventListener("abort", abort, { once: true });
         socket.write(
-          JSON.stringify({ type: "predict", id, sessionId, turnId, prompt }) +
+          JSON.stringify({ type: "predict", id, sessionId, lastAssistantMessageId, prompt }) +
             "\n",
         );
       });

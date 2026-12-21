@@ -47,14 +47,14 @@ export default function contribute(server: PluginServerContext) {
   const resolveNode = nodeResolver(lifetime.signal);
   server.handle(
     c.suggestionWatchSub,
-    ({ agentId, viewerId, seq, leaseMs }, { push, paseo }) => {
+    ({ agentId, viewerId, seq, leaseMs, clientVersion }, { push, paseo }) => {
       if (!ledger && isAbsolute(home)) {
         ledger = new Ledger(join(home, "data"), () =>
           registeredSessions(paseo, lifetime.signal),
         );
         recovery = ledger.recover();
       }
-      const stop = coordinator.watch(agentId, viewerId ?? randomUUID(), push, paseo, leaseMs, seq);
+      const stop = coordinator.watch(agentId, viewerId ?? randomUUID(), push, paseo, leaseMs, seq, clientVersion);
       // Reject readiness so the client retries with a fresh viewer and sequence.
       if (!stop) throw new Error("Stale suggestion subscription");
       return stop;

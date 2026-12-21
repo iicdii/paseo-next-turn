@@ -1015,8 +1015,9 @@ test("mid-session observation reads head once and never promotes a partial tail 
   }
 });
 
-test("manual requests recover the real assistant turn for Codex or fall back before dispatch", async (t) => {
+test("manual requests correlate by assistant message even without a host turn id", async (t) => {
   const { state, api } = history();
+  Object.assign(state.tail.entries[1].item, { messageId: "msg_1" });
   const ids: (string | null)[] = [];
   const bridge = inSessionBridge(
     () =>
@@ -1026,8 +1027,8 @@ test("manual requests recover the real assistant turn for Codex or fall back bef
         dispose: async () => {},
         has: () => true,
         predict: async (_base, _agent, _session, id) => {
-          ids.push(id);
-          return "Please check the tests.";
+          ids.push(id?.lastAssistantMessageId ?? null);
+          return { kind: "suggestion", text: "Please check the tests." };
         },
       }) satisfies Bridge,
   );
@@ -1042,12 +1043,15 @@ test("manual requests recover the real assistant turn for Codex or fall back bef
   t.after(() => c.dispose());
   focus(c, api);
   assert.ok(await c.request("a", api));
-  assert.deepEqual(ids, ["t2"]);
+  assert.deepEqual(ids, ["msg_1"]);
   assert.equal(helpers, 0);
   state.tail.entries[1].turnId = null;
   assert.ok(await c.request("a", api));
-  assert.deepEqual(ids, ["t2"]);
-  assert.equal(helpers, 1);
+  assert.deepEqual(ids, ["msg_1", "msg_1"]);
+  Object.assign(state.tail.entries[1].item, { messageId: "x".repeat(257) });
+  assert.ok(await c.request("a", api));
+  assert.equal(ids.at(-1), null);
+  assert.equal(helpers, 0);
 });
 
 for (const remaining of ["no", "unfocused", "focused"]) {
@@ -3921,4 +3925,69 @@ test("delayed sub.ready blur retires focusSeq while asymmetric renewal delays pr
     resolveAdapter?.("Please review the tests.");
     await c.dispose();
   }
+});
+
+test("one reservation covers bridge rejection and a single masked helper call", async t => {
+  let attempts = 0;
+  const c = new Coordinator(settings, [
+    { tier: 2, timeoutMs: 3500, predict: async () => ({
+      kind: "unavailable", cause: "protocol_error", spent: "none",
+    }) },
+    { tier: 3, timeoutMs: 6500, predict: async input => {
+      attempts++;
+      assert.match(input.context!, /REDACTED/);
+      return "Please add regression tests.";
+    } },
+  ], async () => ({ ...turn, answer: "Done. " + "f".repeat(40) }));
+  t.after(() => c.dispose());
+  focus(c, api);
+  for (let i = 0; i < 12; i++) assert.ok(await c.request("a", api));
+  assert.equal(attempts, 12);
+  assert.equal(await c.request("a", api), false);
+  assert.equal(c.diagnostics[0].reason, "rate_limit");
+});
+
+test("mixed subscribers see compatible live and replay events without changing diagnostics", async t => {
+  const text = "이번에 반복해서 관찰된 입력 파서 지연도 설계 팀과 품질 팀의 의견을 받아서 엔진이 청크 경계와 스키마 규칙을 항상 직접 검증하도록 파이프라인을 개선해 봐.";
+  assert.equal(text.length, 87);
+  const c = new Coordinator(settings, [], async () => ({
+    ...turn, users: ["점검해 줘."], answer: "전송하지 않았어.\n\n점검했어.\n\n" + text.replace("봐.", "볼까?"),
+  }));
+  t.after(() => c.dispose());
+  const subscribe = (viewer: string, version?: number) => {
+    const store = new Store();
+    c.watch("a", viewer, async e => store.update("a", e), api, undefined, undefined, version);
+    return () => store.event("a");
+  };
+  const old = subscribe("old"), current = subscribe("current", 2);
+  assert.ok(await c.request("a", api, "current", 180000));
+  const ready = current();
+  assert.ok(ready?.state === "ready" && ready.text === text);
+  for (const event of [old(), subscribe("legacy", 1)()])
+    assert.ok(event?.state === "skipped" && event.reason === "filtered");
+  assert.equal(subscribe("replay", 2)(), ready);
+  assert.equal(c.diagnostics.length, 0);
+});
+
+test("sensitive fallback rolls back its unused reservation", async t => {
+  let helpers = 0;
+  let answer = "password=" + "x".repeat(18);
+  const c = new Coordinator(settings, [
+    { tier: 2, timeoutMs: 3500, predict: async () =>
+      ({ kind: "unavailable", cause: "no_turn_anchor", spent: "none" }) },
+    { tier: 3, timeoutMs: 6500, predict: async () => {
+      helpers++;
+      return "Please check the results.";
+    } },
+  ], async () => ({ ...turn, answer }));
+  t.after(() => c.dispose());
+  focus(c, api);
+  for (let i = 0; i < 13; i++) {
+    assert.equal(await c.request("a", api), false);
+    assert.equal(c.diagnostics[0].reason, "sensitive_context");
+  }
+  assert.equal(helpers, 0);
+  answer = "Done.";
+  assert.ok(await c.request("a", api));
+  assert.equal(helpers, 1);
 });

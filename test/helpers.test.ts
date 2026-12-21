@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -88,9 +88,12 @@ for (const base of ["claude", "codex"])
         dir,
         runner,
       );
-      assert.equal(await adapter.predict(input), null);
+      assert.deepEqual(await adapter.predict(input), { kind: "unavailable", cause: "not_connected", spent: "none" });
       assert.equal(calls, 0);
       input.route!.model = "m";
+      assert.deepEqual(await adapter.predict({ ...input, canStart: () => false }),
+        { kind: "unavailable", cause: "not_connected", spent: "none" });
+      assert.equal(calls, 0);
       for (const overrides of [
         { command: "wrapper.sh" },
         { command: [base, "--config", "custom"] },
@@ -101,10 +104,10 @@ for (const base of ["claude", "codex"])
           launch: () => ({ env: {}, ...overrides }),
         };
         assert.equal(adapter.available?.(route, "a"), false);
-        assert.equal(await adapter.predict({ ...input, route }), null);
+        assert.deepEqual(await adapter.predict({ ...input, route }), { kind: "unavailable", cause: "not_connected", spent: "none" });
       }
       assert.equal(calls, 0);
-      assert.equal(await adapter.predict(input), "draft");
+      assert.deepEqual(await adapter.predict(input), { kind: "suggestion", text: "draft" });
       assert.equal(cmd, base);
       assert.ok(!args.join(" ").includes("<untrusted>"));
       if (base === "claude") {
@@ -166,14 +169,55 @@ for (const base of ["claude", "codex"])
           "-",
         ]);
       }
-      assert.deepEqual(await adapter.predict(input), { retryAfterMs: 22000 });
+      assert.deepEqual(await adapter.predict(input), { kind: "rate_limit", retryAfterMs: 22000 });
       const pending = adapter.predict(input);
       await holding;
-      assert.equal(await adapter.predict(input), null);
+      assert.deepEqual(await adapter.predict(input), { kind: "unavailable", cause: "not_connected", spent: "none" });
       controller.abort();
-      assert.equal(await pending, null);
+      assert.deepEqual(await pending, { kind: "empty" });
       assert.equal(terminated, 1);
       if (file) assert.equal(existsSync(file), false);
       await adapter.dispose?.();
     },
   );
+
+for (const failure of ["nonempty", "ENOENT", "EACCES", "after spawn"] as const) {
+  test("helper charges only potentially started work: " + failure, async t => {
+    const dir = await mkdtemp(join(tmpdir(), "helper-"));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    if (failure === "nonempty") {
+      const cwd = join(dir, "claude-empty-cwd");
+      await mkdir(cwd);
+      writeFileSync(join(cwd, "occupied"), "fixture");
+    }
+    let calls = 0;
+    const adapter = claudeHelper(dir, {
+      spawnProcess() {
+        calls++;
+        const child = Object.assign(new EventEmitter(), {
+          stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+        });
+        queueMicrotask(() => {
+          if (failure === "after spawn") child.emit("spawn");
+          child.emit("error", Object.assign(new Error("fixture"), { code: failure }));
+          child.emit("close", -1);
+        });
+        return child as unknown as ReturnType<Runner["spawnProcess"]>;
+      },
+      async terminateProcess() {},
+    });
+    t.after(() => adapter.dispose?.());
+    const result = await adapter.predict({
+      agentId: "a", profile: "claude", model: "m", sessionId: null, turnId: null,
+      language: "en", users: [], answer: "", context: "test", deadline: Date.now() + 6500,
+      signal: new AbortController().signal, route: {
+        base: "claude", profile: "claude", model: "m", launchWrap: false,
+        launch: () => ({env: {}}),
+      },
+    });
+    assert.equal(calls, failure === "nonempty" ? 0 : 1);
+    assert.deepEqual(result, failure === "after spawn"
+      ? { kind: "unavailable", cause: "harness_error", spent: "unknown" }
+      : { kind: "unavailable", cause: "not_connected", spent: "none" });
+  });
+}

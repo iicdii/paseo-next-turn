@@ -3,7 +3,6 @@ import {
   defineSettings,
   defineSubscription,
 } from "@getpaseo/plugin";
-import { validSuggestion } from "./filter.ts";
 import { z } from "zod";
 
 export const locales = [
@@ -73,12 +72,15 @@ const base = agent.extend({
   turnSeq: z.int().nonnegative(),
   turnId: id.nullable(),
 });
+const wireSuggestionText = z.string().min(1).max(280).refine(
+  s => s === s.trim() && !/[\r\n\u2028\u2029\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(s),
+);
 export const SuggestionWatchEvent = z.discriminatedUnion("state", [
   base.extend({ state: z.enum(["idle", "cleared", "dismissed", "consumed"]) }),
   base.extend({ state: z.literal("skipped"), reason: SkipReason }),
   base.extend({
     state: z.literal("ready"),
-    text: z.string().min(1).refine(validSuggestion),
+    text: wireSuggestionText,
     suggestionId: id,
     tier: z.union([z.literal(1), z.literal(2), z.literal(3)]),
   }),
@@ -86,6 +88,7 @@ export const SuggestionWatchEvent = z.discriminatedUnion("state", [
 export type SuggestionWatchEvent = z.infer<typeof SuggestionWatchEvent>;
 const seq = z.int().nonnegative().optional();
 const watchInput = agent.extend({
+  clientVersion: z.int().min(1).optional(),
   seq,
   viewerId: id.optional(),
   leaseMs: z.int().min(0).max(180000).optional(),

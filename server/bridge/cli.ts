@@ -27,7 +27,10 @@ const codex = base === "codex";
 let socket, timer, port, closed = false, delay = 100, partial = false;
 const activeRequests = new Map();
 const recentlyCancelled = new Set();
+const cancelTimers = new Map();
 function retireCancelled(id) {
+  clearTimeout(cancelTimers.get(id));
+  cancelTimers.delete(id);
   activeRequests.delete(id);
   recentlyCancelled.add(id);
   if (recentlyCancelled.size > 64) recentlyCancelled.delete(recentlyCancelled.values().next().value);
@@ -38,6 +41,8 @@ child.on("error", () => { process.exitCode = 1; });
 child.stdin.on("error", () => process.stdin.unpipe(child.stdin));
 child.on("close", (code, signal) => {
   closed = true;
+  for (const handle of cancelTimers.values()) clearTimeout(handle);
+  cancelTimers.clear();
   clearTimeout(timer);
   socket?.destroy();
   process.stdin.unpipe(child.stdin);
@@ -51,7 +56,115 @@ child.on("close", (code, signal) => {
 
 // Never splice a generated request into a split host frame.
 const deferred = new Set();
+const threads = new Map(), resumes = new Map();
+let nextGen = 1;
+function cancelThread(threadId) {
+  for (const [id, job] of pending) {
+    if (job.threadId !== threadId || job.cancelled) continue;
+    cancel(id, true);
+    unavailable(id, "stale_turn", "unknown");
+  }
+}
+function touch(id) {
+  const state = threads.get(id);
+  if (state) {
+    threads.delete(id);
+    threads.set(id, state);
+  }
+  return state;
+}
+function reset(id, active = null) {
+  cancelThread(id);
+  // Never let an old resume revive an evicted or invalidated generation.
+  for (const [key, req] of resumes) if (req.threadId === id) resumes.delete(key);
+  if (!threads.has(id) && threads.size >= 8) {
+    const oldest = threads.keys().next().value;
+    cancelThread(oldest);
+    threads.delete(oldest);
+    for (const [key, req] of resumes) if (req.threadId === oldest) resumes.delete(key);
+  }
+  const state = {phase:active === null ? "unknown" : "active", activeTurnId:active,
+    lastTurnId:null, lastStatus:active === null ? null : "inProgress", anchorSource:null,
+    itemIds:new Set(), gen:++nextGen};
+  threads.delete(id);
+  threads.set(id, state);
+  return state;
+}
+function invalidateAll() {
+  resumes.clear();
+  for (const id of [...threads.keys()]) reset(id);
+}
+let input = Buffer.alloc(0), skipping = false;
+function observeInput(chunk) {
+  let start = 0;
+  while (start < chunk.length) {
+    const end = chunk.indexOf(10, start);
+    const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+    if (input.length + part.length > 262144) skipping = true;
+    if (!skipping) input = Buffer.concat([input, part]);
+    if (end < 0) return;
+    try {
+      if (!skipping) {
+        const frame = JSON.parse(input.toString());
+        const threadId = frame.params?.threadId;
+        if (frame.method === "thread/resume" && frame.id != null && typeof threadId === "string") {
+          const key = String(frame.id);
+          resumes.delete(key);
+          resumes.set(key, {threadId, minGen:threads.get(threadId)?.gen ?? 0});
+          if (resumes.size > 32) resumes.delete(resumes.keys().next().value);
+        }
+      }
+    } catch {}
+    skipping = false;
+    input = Buffer.alloc(0);
+    start = end + 1;
+  }
+}
+function collect(state, item) {
+  if (item?.type !== "agentMessage" || typeof item.id !== "string") return;
+  state.itemIds.delete(item.id);
+  state.itemIds.add(item.id);
+  if (state.itemIds.size > 64) state.itemIds.delete(state.itemIds.values().next().value);
+}
+function complete(state, turn, source) {
+  state.phase = "idle";
+  state.activeTurnId = null;
+  state.gen = ++nextGen;
+  state.lastStatus = typeof turn.status === "string" ? turn.status : "unknown";
+  if (state.lastStatus !== "completed") return state.itemIds.clear();
+  state.lastTurnId = turn.id;
+  state.anchorSource = source;
+  if (Array.isArray(turn.items)) for (const item of turn.items) collect(state, item);
+}
+function observe({method, params, result, id}) {
+  if (!method && id != null) {
+    const req = resumes.get(String(id));
+    if (!req) return;
+    resumes.delete(String(id));
+    const state = touch(req.threadId);
+    const turns = result?.thread?.turns;
+    if ((state && (state.phase !== "unknown" || state.gen !== req.minGen)) ||
+        result?.thread?.id !== req.threadId || result.initialTurnsPage != null ||
+        !Array.isArray(turns) || turns.some(t => t?.status === "inProgress")) return;
+    const last = turns.at(-1);
+    if (last?.status === "completed" && typeof last.id === "string")
+      complete(reset(req.threadId), last, "resume");
+    return;
+  }
+  const key = params?.threadId;
+  if (typeof key !== "string") return;
+  const state = touch(key), turn = params.turn;
+  if (method === "turn/started" && typeof turn?.id === "string") reset(key, turn.id);
+  else if (method === "item/completed" && state?.phase === "active" && state.activeTurnId === params.turnId)
+    collect(state, params.item);
+  else if (method === "turn/completed" && typeof turn?.id === "string") {
+    if (state?.phase === "active" && state.activeTurnId === turn.id) complete(state, turn, "live");
+    else reset(key);
+  } else if (["thread/reverted","thread/rollback","thread/closed","thread/deleted","thread/archived"].includes(method))
+    reset(key);
+}
 process.stdin.on("data", chunk => {
+  if (codex) try { observeInput(chunk); } catch { resumes.clear(); }
   partial = chunk[chunk.length - 1] !== 10;
   // Let pipe() finish writing the host frame before a deferred cancellation.
   if (!partial && deferred.size) queueMicrotask(flushCancels);
@@ -83,6 +196,7 @@ function codexLimit(error) {
   const info = data.codexErrorInfo ?? error.codexErrorInfo;
   const message = String(error.message ?? "");
   const status = data.httpStatusCode ?? data.statusCode ?? data.status ??
+    error.httpStatusCode ?? error.statusCode ?? error.status ?? data.httpStatus ?? error.httpStatus ??
     info?.httpConnectionFailed?.httpStatusCode ?? info?.responseStreamConnectionFailed?.httpStatusCode;
   if (Number(error.code) !== 429 && Number(status) !== 429 &&
       !/rate[_ -]?limit|usage[_ -]?limit|too many requests|\b429\b/i.test(
@@ -94,36 +208,84 @@ function codexLimit(error) {
     data.retry_after_seconds ?? error.retryAfter ?? data.headers?.["retry-after"] ??
     data.headers?.["Retry-After"] ?? /retry[- ]after[:\s]+(\d+)/i.exec(message)?.[1]);
 }
-function finish(id, value, retryAfterMs) {
+function finish(id, value, retryAfterMs, failure) {
   const job = pending.get(id);
   if (!job) return;
   pending.delete(id);
-  deferred.delete(id);
-  const packet = job.cancelled ? {type:"cancelled", id} : retryAfterMs !== undefined
-    ? {type:"result", id, error:"rate_limit", retryAfterMs}
-    : {type:"result", id, text:typeof value === "string" && value.trim() ? value.trim() : null};
+  const text = typeof value === "string" && value.trim() ? value.trim() : null;
+  const packet = job.cancelled ? {type:"cancelled", id} :
+    {type:"result", id, text, outcome:text ? "suggestion" : "empty",
+      ...(retryAfterMs !== undefined && {outcome:"rate_limit", error:"rate_limit", retryAfterMs}),
+      ...failure};
   if (socket?.writable) socket.write(JSON.stringify(packet) + "\n");
 }
-function cancel(id) {
+function unavailable(id, cause, spent = "none", flags = {}) {
+  finish(id, null, undefined, {outcome:"unavailable", cause, spent, ...flags});
+}
+function sampleResult({id, error, result}) {
+  const job = pending.get(id);
+  if (!job || job.cancelled) return finish(id);
+  const state = touch(job.threadId);
+  if (state?.phase !== "idle" || state.gen !== job.gen)
+    return unavailable(id, "stale_turn", "unknown");
+  if (error) {
+    const retry = codexLimit(error);
+    if (retry !== undefined) return finish(id, null, retry);
+    const status = [error, error.data].some(x => x && ["httpStatusCode","statusCode","status","httpStatus","http_status_code"].some(k => k in Object(x)));
+    if (!job.deltaSeen && error.data?.codexErrorInfo == null && error.codexErrorInfo == null && !status) {
+      const code = Number(error.code), msg = error.message;
+      const transient = msg === "thread/sample requires a loaded source" ||
+        msg === "sample source must be a persistent root thread";
+      if (code === -32601 || (code === -32600 &&
+          (transient || msg === "thread/sample requires experimentalApi capability")))
+        return unavailable(id, "protocol_error", "none", {latch:!transient});
+      if (code === -32600 && /^sample source (?:must be idle|turn must be the latest(?: finished)? turn)$/i.test(msg)) {
+        unavailable(id, "stale_turn", "none", {anchorMismatch:/latest/i.test(msg)});
+        return reset(job.threadId);
+      }
+    }
+    return unavailable(id, "harness_error", "unknown");
+  }
+  if (result?.sourceTurnId !== job.expectedTurnId) {
+    unavailable(id, "stale_turn", "unknown");
+    return reset(job.threadId);
+  }
+  finish(id, result.text);
+}
+function cancel(id, stale = false) {
   const job = pending.get(id);
   if (!job || job.cancelled) return;
-  job.cancelled = true;
+  job.cancelled = !stale;
   if (codex) { deferred.add(id); flushCancels(); }
   else job.controller.abort();
 }
-async function handle({id, type, sessionId, turnId, prompt}) {
+async function handle({id, type, sessionId, lastAssistantMessageId, prompt}) {
   if (type === "cancel") return cancel(id);
   if (type !== "predict" || !sessionId || !id.startsWith("nt-") || pending.has(id)) return;
   const controller = new AbortController();
-  pending.set(id, {controller, turnId});
+  const job = {controller, threadId:sessionId, deltaSeen:false};
+  pending.set(id, job);
   try {
     if (codex) {
-      if (activeRequests.size >= 64 || !turnId || !rpc(id, "thread/sample", {threadId:sessionId, expectedTurnId:turnId,
-          prompt, effort:"low", disableMcp:true})) return finish(id, null);
+      const state = touch(sessionId);
+      if (!state || state.phase === "unknown") return unavailable(id, "no_turn_anchor");
+      if (state.phase !== "idle" || state.lastStatus !== "completed" || !state.lastTurnId)
+        return unavailable(id, "stale_turn");
+      const token = typeof lastAssistantMessageId === "string";
+      if (state.anchorSource === "resume" && (!token || !state.itemIds.has(lastAssistantMessageId)))
+        return unavailable(id, "no_turn_anchor");
+      if (token && !state.itemIds.size) return unavailable(id, "no_turn_anchor");
+      if (token && !state.itemIds.has(lastAssistantMessageId))
+        return unavailable(id, "stale_turn");
+      job.gen = state.gen;
+      job.expectedTurnId = state.lastTurnId;
+      if (activeRequests.size >= 64 || !rpc(id, "thread/sample", {threadId:sessionId,
+          expectedTurnId:job.expectedTurnId, prompt, effort:"low", disableMcp:true}))
+        return unavailable(id, "backpressure");
       return;
     }
     const pw = process.env.OPENCODE_PASSWORD;
-    if (!port || !pw) return finish(id, null);
+    if (!port || !pw) return unavailable(id, "not_connected");
     const response = await fetch("http://127.0.0.1:" + port + "/api/session/" +
       encodeURIComponent(sessionId) + "/generate", {
       method:"POST", redirect:"error", signal:controller.signal,
@@ -133,10 +295,10 @@ async function handle({id, type, sessionId, turnId, prompt}) {
     if (response.status !== 200) {
       const retry = response.status === 429 ? retryMs(response.headers.get("Retry-After")) : undefined;
       void response.body?.cancel().catch(() => {});
-      return finish(id, null, retry);
+      return retry === undefined ? unavailable(id, "harness_error", "unknown") : finish(id, null, retry);
     }
     finish(id, (await response.json()).data?.text);
-  } catch { finish(id, null); }
+  } catch { unavailable(id, "harness_error", "unknown"); }
 }
 function retry() {
   if (closed) return;
@@ -149,7 +311,7 @@ function open() {
   socket.setEncoding("utf8");
   socket.on("connect", () => {
     delay = 100;
-    socket.write(JSON.stringify({type:"hello", agent, base}) + "\n");
+    socket.write(JSON.stringify({type:"hello", agent, base, proto:2}) + "\n");
   });
   let buf = "";
   socket.on("data", chunk => {
@@ -172,63 +334,90 @@ open();
 
 function consume(line) {
   try {
-    const frame = JSON.parse(line.toString("utf8"));
+    const text = line.toString("utf8");
+    if (/^\s*$/.test(text)) return false;
+    const frame = JSON.parse(text);
+    if (!frame || typeof frame !== "object" || Array.isArray(frame)) { invalidateAll(); return false; }
     if (!frame.method && typeof frame.id === "string" && frame.id.startsWith("nt-c-")) {
       const id = "nt-" + frame.id.slice(5);
       if (recentlyCancelled.has(id)) return true;
       if (activeRequests.get(id) !== "cancelling") return false;
-      if (!frame.error) {
+      const retire = () => {
         retireCancelled(id);
         finish(id, null);
-      }
+      };
+      if (!frame.error) retire();
+      // The original response can still arrive after an unsuccessful cancel.
+      else if (!cancelTimers.has(id)) cancelTimers.set(id, setTimeout(retire, 1500).unref());
       return true;
     }
     if (privateFrame(frame, recentlyCancelled)) return true;
-    if (!privateFrame(frame, activeRequests)) return false;
+    if (!privateFrame(frame, activeRequests)) {
+      observe(frame);
+      return false;
+    }
+    if (frame.method) {
+      const job = pending.get(frame.params.requestId);
+      if (job) job.deltaSeen = true;
+    }
     if (!frame.method) {
       // The original response can also arrive before the cancel ack.
       if (activeRequests.get(frame.id) === "cancelling") retireCancelled(frame.id);
       else activeRequests.delete(frame.id);
-      const expected = pending.get(frame.id)?.turnId;
-      const text = frame.result?.sourceTurnId === expected ? frame.result?.text : null;
-      if (frame.error) finish(frame.id, null, codexLimit(frame.error));
-      else finish(frame.id, text);
+      deferred.delete(frame.id);
+      sampleResult(frame);
     }
     return true;
-  } catch { return false; }
+  } catch { invalidateAll(); return false; }
 }
 // Keep original buffers, including CRLF, malformed UTF-8 and trailing fragments.
-let tail = Buffer.alloc(0), bypass = false;
+let banner = "", tailLen = 0, bypass = false, jsonStarted = false;
+const tailChunks = [];
+function flushTail(stream) {
+  for (const part of tailChunks) stream.push(part);
+  tailChunks.length = tailLen = 0;
+}
 const tap = new Transform({
   transform(chunk, encoding, done) {
     if (!codex) {
       if (!port) {
-        const text = tail.toString() + chunk.toString();
+        const text = banner + chunk.toString();
         port = /server listening on http:\/\/127\.0\.0\.1:(\d+)\s/.exec(text)?.[1];
-        tail = Buffer.from(text.slice(-128));
+        banner = text.slice(-128);
       }
       return done(null, chunk);
     }
-    let start = 0, end;
-    while ((end = chunk.indexOf(10, start)) >= 0) {
-      const part = chunk.subarray(start, end+1);
-      const line = tail.length ? Buffer.concat([tail,part]) : part;
-      if (bypass || !consume(line)) this.push(line);
-      tail = Buffer.alloc(0);
-      bypass = false;
-      start = end+1;
-    }
-    if (start < chunk.length) {
-      tail = Buffer.concat([tail,chunk.subarray(start)]);
-      if (bypass || tail.length > 8388608 || !/^\s*(?:\{|$)/.test(tail.subarray(0,64).toString())) {
-        bypass = true;
-        this.push(tail);
-        tail = Buffer.alloc(0);
+    let start = 0;
+    while (start < chunk.length) {
+      const end = chunk.indexOf(10, start);
+      const part = chunk.subarray(start, end < 0 ? chunk.length : end + 1);
+      if (!bypass && !jsonStarted) {
+        const first = part.find(byte => byte !== 32 && byte !== 9 && byte !== 13 && byte !== 10);
+        jsonStarted = first === 123;
+        if (first !== undefined && !jsonStarted) bypass = true;
+        if (bypass) { invalidateAll(); flushTail(this); }
       }
+      if (!bypass && tailLen + part.length > 8388608) {
+        invalidateAll();
+        bypass = true;
+        flushTail(this);
+      }
+      if (bypass) this.push(part);
+      else if (end < 0) {
+        tailChunks.push(part);
+        tailLen += part.length;
+      } else {
+        const line = tailLen ? Buffer.concat([...tailChunks, part], tailLen + part.length) : part;
+        tailChunks.length = tailLen = 0;
+        if (!consume(line)) this.push(line);
+      }
+      if (end < 0) break;
+      bypass = jsonStarted = false;
+      start = end + 1;
     }
     done();
   },
-  flush(done) { if (codex && tail.length) this.push(tail); done(); }
+  flush(done) { flushTail(this); done(); }
 });
 child.stdout.pipe(tap).pipe(process.stdout);
 `;

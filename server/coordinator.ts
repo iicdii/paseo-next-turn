@@ -11,11 +11,12 @@ import {
   resolveTargetLanguage,
   detectKoreanPoliteness,
   approvesRiskyAction,
+  legacyValidSuggestion,
   validSuggestion,
 } from "../shared/filter.ts";
 import { ContextSelector } from "../shared/context.ts";
 import { extractOnly } from "./adapters/extract-only.ts";
-import type { PredictionAdapter, Turn } from "./adapters/types.ts";
+import { normalizeOutcome, type PredictionAdapter, type Turn } from "./adapters/types.ts";
 import { canBridge, canHelp, resolveRoute, type Api } from "./route.ts";
 
 type Change<E> = E extends Event
@@ -25,7 +26,14 @@ type SnapshotChange = Change<Event>;
 const watchReason = SkipReason.catch("no_extractable_offer");
 type Timer = ReturnType<typeof setTimeout>;
 type Listener = (event: Event) => Promise<void>;
+function forWatcher(watcher: Watcher, event: Event): Event {
+  if (event.state !== "ready" || watcher.clientVersion >= 2 || legacyValidSuggestion(event.text))
+    return event;
+  const { agentId, epoch, turnSeq, turnId } = event;
+  return { agentId, epoch, turnSeq, turnId, state: "skipped", reason: "filtered" };
+}
 type Watcher = {
+  clientVersion: number;
   push: Listener;
   watchSeq: number;
   seq: number;
@@ -169,8 +177,13 @@ export class Limits {
     if (this.running.size >= 2 || this.running.has(key)) return "busy";
     this.running.add(key);
     record.starts.push(now);
-    return (timeout: boolean, retry?: number) => {
+    return (timeout: boolean, retry?: number, unspent = false) => {
       this.running.delete(key);
+      if (unspent) {
+        // running excludes a second reservation for this profile.
+        record.starts.pop();
+        return;
+      }
       if (retry !== undefined)
         record.retry = Date.now() + Math.max(300000, retry);
       record.late = [...record.late.slice(-9), timeout];
@@ -320,7 +333,10 @@ export async function readTurn(
   const answer = parts.join("\n\n");
   if (!answer) return null;
   const tone = detectKoreanPoliteness(users.at(-1) ?? "");
+  const item = segment[lastAssistant].item;
+  const token = item.type === "assistant_message" ? item.messageId : null;
   const turn: Turn = {
+    lastAssistantMessageId: typeof token === "string" && token.length <= 256 ? token : null,
     answer,
     users,
     userMessageIds,
@@ -382,7 +398,7 @@ export class Coordinator {
   }
   private publish(s: Session, change: SnapshotChange) {
     s.event = { ...header(s), ...change };
-    for (const { push } of s.watchers.values()) void push(s.event).catch(() => {});
+    for (const watcher of s.watchers.values()) void watcher.push(forWatcher(watcher, s.event)).catch(() => {});
   }
   private invalidate(s: Session) {
     this.selector.clear(s.event.agentId);
@@ -503,14 +519,15 @@ export class Coordinator {
   }
   watch(id: string, viewer: string, push: Listener, api: Api, leaseMs?: number): () => void;
   watch(id: string, viewer: string, push: Listener, api: Api, leaseMs: number | undefined,
-    seq: number | undefined): false | (() => void);
-  watch(id: string, viewer: string, push: Listener, api: Api, _leaseMs?: number, seq?: number) {
+    seq: number | undefined, clientVersion?: number): false | (() => void);
+  watch(id: string, viewer: string, push: Listener, api: Api, _leaseMs?: number, seq?: number, clientVersion = 1) {
     const s = this.get(id);
     const current = s.watchers.get(viewer) ?? s.grace.get(viewer)?.watcher;
     if (current && (seq === undefined ? current.seq >= 0 : seq <= current.seq)) return false;
     const now = Date.now();
     const initialSeq = seq ?? -1;
     const watcher: Watcher = {
+      clientVersion,
       push,
       watchSeq: initialSeq,
       seq: initialSeq,
@@ -531,7 +548,7 @@ export class Coordinator {
     // Legacy watch leases are untrusted until the client confirms readiness.
     s.focus.delete(viewer);
     if (!s.gracedFocused() && s.paid) s.cancel();
-    void push(s.event).catch(() => {});
+    void push(forWatcher(watcher, s.event)).catch(() => {});
     // A newly loaded plugin has no completion timestamp for existing history.
     if (!s.closed && !s.pending && !s.evaluated)
       this.schedule(s, api, Date.now(), true, 15);
@@ -1018,7 +1035,7 @@ export class Coordinator {
         if (tier > 1 && !s.gracedFocused()) return skip("unfocused");
         if (tier > 1 && !manual && !s.completionFocused() && !prefs.onSwitch)
           return skip("on_switch_disabled");
-        if (!validSuggestion(text) || approvesRiskyAction(text, turn.answer)) return skip("filtered");
+        if (!validSuggestion(text) || approvesRiskyAction(text, turn.answer, tier === 1 ? "verbatim" : "generated")) return skip("filtered");
         s.evaluated = true;
         this.publish(s, {
           state: "ready",
@@ -1028,7 +1045,8 @@ export class Coordinator {
         });
         return true;
       };
-      if (typeof local === "string") return ready(local, 1);
+      const extracted = normalizeOutcome(local);
+      if (extracted.kind === "suggestion") return ready(extracted.text, 1);
       const focused = canStart();
       if (turn.profile === "antigravity") return skip("local_only_provider");
       if (profile.mode !== "auto" || this.adapters.length === 1)
@@ -1050,22 +1068,16 @@ export class Coordinator {
       if (signal.aborted) return false;
       if (!route) return skip("bridge_unavailable");
       if (route.base === "antigravity") return skip("local_only_provider");
-      const available = (a: PredictionAdapter) =>
-        a.available?.(route, turn.agentId) === true;
-      const adapter =
-        (useBridge &&
-          canBridge(route) &&
-          turn.sessionId &&
-          (route.base !== "codex" || turn.turnId) &&
-          this.adapters.find((a) => a.tier === 2 && available(a))) ||
-        (profile.helper &&
-          canHelp(route) &&
-          this.adapters.find((a) => a.tier === 3 && available(a)));
+      const available = (a: PredictionAdapter) => a.available?.(route, turn.agentId) ?? true;
+      const bridge = useBridge && canBridge(route) && turn.sessionId
+        ? this.adapters.find(a => a.tier === 2 && available(a)) : undefined;
+      const helper = profile.helper && canHelp(route)
+        ? this.adapters.find(a => a.tier === 3 && available(a)) : undefined;
+      const adapter = bridge ?? helper;
       if (!adapter)
         return skip(profile.helper ? "bridge_unavailable" : "tier3_locked");
       tier = adapter.tier;
-      let context: string | undefined;
-      if (adapter.tier === 3) {
+      const selectContext = () => {
         const selected = this.selector.select(
           turn.agentId,
           [
@@ -1082,9 +1094,10 @@ export class Coordinator {
           "completed " + language + " " + (turn.tone ?? ""),
           { ...this.scope(s, turn), firstGoal },
         );
-        if (!selected.text) return skip("sensitive_context");
-        context = selected.text;
-      }
+        return selected.text;
+      };
+      let context = adapter.tier === 3 ? selectContext() : undefined;
+      if (adapter.tier === 3 && !context) return skip("sensitive_context");
       arm(manual ? 8000 : adapter.timeoutMs);
       if (Date.now() >= deadline) {
         expire();
@@ -1101,22 +1114,35 @@ export class Coordinator {
       s.inferred = true;
       // Cancellation ends the caller's wait immediately. The concurrency
       // reservation belongs to the adapter until it actually stops.
+      const invoke = async (active: PredictionAdapter) => normalizeOutcome(await active.predict({
+        ...input, turnId: null, canStart, users: [], answer: "", route, deadline, context,
+      }));
       const predict = async () => {
         let retry: number | undefined;
+        let unspent = false;
         try {
-          const result = await adapter.predict({
-            ...input,
-            canStart,
-            users: [],
-            answer: "",
-            route,
-            deadline,
-            context,
-          });
-          if (result && typeof result === "object") retry = result.retryAfterMs;
+          let result = await invoke(adapter);
+          if (adapter === bridge && result.kind === "unavailable" && result.spent === "none") {
+            unspent = true;
+            const budget = manual ? 8000 : helper?.timeoutMs ?? 0;
+            if (result.cause !== "stale_turn" && helper && available(helper) &&
+                Date.now() < deadline && start + budget - Date.now() >= 2500 &&
+                isCurrent() && canStart() && (manual || s.completionFocused() || prefs.onSwitch)) {
+              arm(budget);
+              tier = 3;
+              context = selectContext();
+              if (!context) return null;
+              if (start + budget - Date.now() < 2500 || !isCurrent() || !canStart())
+                return result;
+              unspent = false;
+              result = await invoke(helper);
+            }
+          }
+          if (result.kind === "unavailable") unspent = result.spent === "none";
+          if (result.kind === "rate_limit") retry = result.retryAfterMs;
           return result;
         } finally {
-          finish(timedOut || Date.now() >= deadline, retry);
+          finish(timedOut || Date.now() >= deadline, retry, unspent);
         }
       };
       const result = await wait(predict());
@@ -1125,12 +1151,15 @@ export class Coordinator {
         expire();
         return false;
       }
-      if (result && typeof result === "object") {
-        return skip("rate_limit");
+      if (!result) return skip("sensitive_context");
+      switch (result.kind) {
+        case "rate_limit": return skip("rate_limit");
+        case "empty": return skip("no_extractable_offer");
+        case "suggestion": return ready(result.text, tier);
+        case "unavailable":
+          if (result.cause === "stale_turn") return skip("busy");
+          return skip(tier === 3 || result.spent === "unknown" ? "unavailable" : "bridge_unavailable");
       }
-      return result
-        ? ready(result, adapter.tier)
-        : skip("no_extractable_offer");
     } catch {
       return signal.aborted ? false : skip("unavailable");
     } finally {

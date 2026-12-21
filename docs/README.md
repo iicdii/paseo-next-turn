@@ -1,6 +1,6 @@
 # 문서 안내
 
-`paseo-next-turn`의 설계, 결정, 변경 의도를 기록하는 문서 디렉터리다. 현재 공개 배포 버전은 `v0.1.1`이다.
+`paseo-next-turn`의 설계, 결정, 변경 의도를 기록하는 문서 디렉터리다. 현재 공개 배포 버전은 `v0.1.2`이다.
 
 ## 문서 종류와 작성 기준
 
@@ -42,3 +42,4 @@
 | [CIR-002](cir/CIR-002-suggestion-lifecycle.md) | 제안 기동과 수락 및 취소 처리 | 2026-12-18 |
 | [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md) | Desktop/Web 네이티브 `placeholder` 전환과 `Tab` 수락 매칭·경합 보강 | 2026-12-19 |
 | [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md) | 격리 헬퍼 절대 경로 허용, 인과 순번 포커스 확인, 다국어 진단 세분화 및 추출·안전 필터 보강 | 2026-12-21 |
+| [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md) | 네이티브 턴 대조, 미실행 시 단일 헬퍼 폴백, 9개 언어 안전 필터와 구독 호환 | 2026-12-22 |

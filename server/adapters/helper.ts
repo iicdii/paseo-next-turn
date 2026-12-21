@@ -1,8 +1,11 @@
 import { spawnProcess, terminateProcess } from "@getpaseo/plugin/server";
+import { normalizeOutcome } from "./types.ts";
 import type { PredictionAdapter, PredictionInput } from "./types.ts";
 import { lstat, mkdir, readdir } from "node:fs/promises";
 import { canHelp } from "../route.ts";
 import { join } from "node:path";
+
+const notStarted = { kind: "unavailable", cause: "not_connected", spent: "none" } as const;
 
 export const defaultRunner = {
   spawnProcess: (
@@ -39,17 +42,24 @@ export function helper(
     model: string,
     signal: AbortSignal,
   ) {
-    await mkdir(cwd, { recursive: true, mode: 0o700 });
-    if (!(await lstat(cwd)).isDirectory() || (await readdir(cwd)).length)
-      return null;
+    try {
+      await mkdir(cwd, { recursive: true, mode: 0o700 });
+      if (!(await lstat(cwd)).isDirectory() || (await readdir(cwd)).length)
+        return notStarted;
+    } catch {
+      return notStarted;
+    }
     const { command = base, env } = input.route!.launch();
     const cmd = typeof command === "string" ? command : command[0];
     return predict(input, model, async (args, stdin, read) => {
-      if (signal.aborted || (input.canStart && !input.canStart())) return null;
-      const child = runner.spawnProcess(cmd, args, cwd, {
-        ...process.env,
-        ...env,
-      });
+      if (signal.aborted || (input.canStart && !input.canStart()))
+        return notStarted;
+      let child: ReturnType<Runner["spawnProcess"]>;
+      try {
+        child = runner.spawnProcess(cmd, args, cwd, { ...process.env, ...env });
+      } catch {
+        return notStarted;
+      }
       let stdout = "",
         stderr = "";
       let stopping = false;
@@ -58,8 +68,11 @@ export function helper(
         stopping = true;
         void runner.terminateProcess(child).catch(() => {});
       };
-      const done = new Promise<number | null>((resolve, reject) => {
-        child.once("error", reject);
+      // Node also emits error after launch, for example on failed termination.
+      let started = child.pid !== undefined;
+      child.once("spawn", () => { started = true; });
+      const done = new Promise<number | null | typeof notStarted>((resolve, reject) => {
+        child.once("error", error => started ? reject(error) : resolve(notStarted));
         child.once("close", resolve);
       });
       signal.addEventListener("abort", stop, { once: true });
@@ -73,6 +86,7 @@ export function helper(
       try {
         child.stdin.end(stdin);
         const code = await done;
+        if (code === notStarted) return notStarted;
         if (signal.aborted) return null;
         // A successful JSON usage counter can itself be 429.
         const diagnostic =
@@ -82,7 +96,8 @@ export function helper(
         const retry = /retry-after["'\s:=]+(\d+)/i.exec(diagnostic);
         if (retry || /\b429\b|retry-after/i.test(diagnostic))
           return { retryAfterMs: retry ? Number(retry[1]) * 1000 : 300000 };
-        return code === 0 ? await read(stdout) : null;
+        return code === 0 ? await read(stdout) :
+          { kind: "unavailable", cause: "harness_error", spent: "unknown" };
       } finally {
         signal.removeEventListener("abort", stop);
       }
@@ -108,15 +123,15 @@ export function helper(
         route.profile !== profile ||
         running.has(profile)
       )
-        return null;
+        return notStarted;
       controllers.add(controller);
       input.signal.addEventListener("abort", abort, { once: true });
       const task = execute(input, route.model, controller.signal);
       running.set(profile, task);
       try {
-        return await task;
+        return normalizeOutcome(await task);
       } catch {
-        return null;
+        return { kind: "unavailable", cause: "harness_error", spent: "unknown" };
       } finally {
         running.delete(profile);
         controllers.delete(controller);

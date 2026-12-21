@@ -301,3 +301,64 @@ test("every preceding sentence must be complete across paragraph boundaries", ()
       assert.equal(extract(prefix + gap + offer), "결과를 요약해 주세요.", prefix);
   }
 });
+
+test("only ordered, bounded introductions and clauses survive extraction", () => {
+  for (const prefix of ["토큰을 발급받아서", "파일을 내려받아서", "승인을 받아서", "서버를 재시작해서",
+    "파일을 합쳐서", "내용을 비워서", "자료를 검토한 뒤 결과를 확인해서",
+    "자료를 검토해서 결과를 바탕으로", "파일을 수정하고", "필요한 경우",
+    "자료를 확인해 문서를 읽어", "테스트를 확인해 자료를 바탕으로", "데이터를 받아", "회귀 테스트를 작성해"])
+    assert.equal(extract(prefix + " 회귀 테스트를 추가할까요?"), null, prefix);
+  assert.equal(extract("자동으로 실행하도록 회귀 테스트를 추가할까요?"), "자동으로 실행하도록 회귀 테스트를 추가해 주세요.");
+  assert.equal(extract("전송하지 않았어.\n\n확인했어.\n\n자동으로 실행하도록 회귀 테스트를 추가할까요?"), null);
+  assert.equal(extract("- 검토했어.\n- 설명을 마쳤어.\n\n자료를 바탕으로, 결과를 확인한 뒤 회귀 테스트를 추가할까?"),
+    "자료를 바탕으로 결과를 확인한 뒤 회귀 테스트를 추가해 줘.");
+  assert.equal(extract("If you'd like, next, based on the logs, should I add tests?"), "Please add tests.");
+});
+
+test("preceding lists and choices require an explicit non-deictic concrete object", () => {
+  for (const [previous, offer] of [
+    ["- A안은 빠릅니다.\n- B안은 안전합니다.", "수정할까요?"],
+    ["1. 캐시를 추가합니다.\n2. 인덱스를 추가합니다.", "이 방법으로 수정할까요?"],
+    ["1. 캐시를 추가합니다.\n2. 인덱스를 추가합니다.", "작업을 진행할까요?"],
+    ["We can use a cache or an index.", "Should I implement it?"],
+    ["We can use a cache or an index.", "Should I apply the changes?"],
+  ] as const)
+    assert.equal(extract(previous + "\n\n" + offer), null, offer);
+  assert.equal(extract("- 검토했어.\n- 설명을 마쳤어.\n\n회귀 테스트를 추가할까요?"), "회귀 테스트를 추가해 주세요.");
+  assert.equal(extract("We can use a cache or an index.\n\nShould I add regression tests?"), "Please add regression tests.");
+});
+
+test("manner adverbs and non-risky goals preserve Korean extraction while risky auth bypasses block", () => {
+  assert.equal(extract("결과를 쉽게 비교할 수 있도록 표로 정리해 드릴까요?"),
+    "결과를 쉽게 비교할 수 있도록 표로 정리해 주세요.");
+  assert.equal(extract("매일 자동으로 확인하도록 설정해 드릴까요?"),
+    "매일 자동으로 확인하도록 설정해 주세요.");
+  assert.equal(extract("실행 결과를 보기 쉽게 정리할까요?"),
+    "실행 결과를 보기 쉽게 정리해 주세요.");
+  assert.equal(extract("운영 서버 배포는 하지 않았습니다.\n\n확인했습니다.\n\n쉽게 인증 없이 접근하도록 설정을 수정할까요?"),
+    null);
+});
+
+test("casual Korean statements close a paragraph but questions and conditions do not", () => {
+  const ask = "\n\n결과를 요약할까?";
+  for (const ending of [
+    "있어", "없어", "맞아", "좋아", "같아", "남아", "많아", "적어", "그대로야", "90%야", "3야",
+    "가능해", "불가능해", "충분해", "부족해", "필요해", "불필요해", "동일해", "비슷해", "유사해",
+    "안전해", "위험해", "분명해", "명확해", "정확해", "타당해", "중요해", "유용해", "유효해",
+    "적절해", "곤란해", "애매해", "괜찮아", "확실해", "불확실해", "깔끔해", "간단해", "복잡해",
+  ]) {
+    for (const mark of ["", ".", "!", "。", "！"])
+      assert.equal(extract("결과는 " + ending + mark + ask), "결과를 요약해 줘.", ending + mark);
+  }
+  for (const prefix of ["확인할 수 있어?", "아니야？", "가능해? 확인했어.", "오류가 발생하면",
+    "오류가 발생하면야.", "검사할 때에야.", "검토해야.", "문서를 읽어야"])
+    assert.equal(extract(prefix + ask), null, prefix);
+});
+
+test("choices and external access goals cannot become independent offers", () => {
+  for (const prefix of ["A안이나 B안 중에 고를 수 있어.", "두 방법 중에서 선택할 수 있어."])
+    assert.equal(extract(prefix + "\n\n테스트를 추가할까?"), null);
+  for (const goal of ["외부에서 접근할 수 있게", "공개하도록"])
+    assert.equal(extract("전송하지 않았어.\n\n확인했어.\n\n" + goal + " 설정을 수정할까?"), null);
+  assert.equal(extract("머지를 진행할까요?"), null);
+});
