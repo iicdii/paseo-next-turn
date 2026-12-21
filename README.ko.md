@@ -2,7 +2,10 @@
 
 # Next Turn for Paseo
 
-[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![npm](https://img.shields.io/npm/v/paseo-next-turn?label=npm&color=blue)](https://www.npmjs.com/package/paseo-next-turn)
+[![paseo plugin](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fplugins.paseo.sh%2Fplugins%2Fiicdii%2Fnext-turn.json&query=%24.artifact.version&prefix=v&label=paseo%20plugin&color=blue&cacheSeconds=3600)](https://paseo.sh/plugins/iicdii/next-turn)
+[![ci](https://img.shields.io/github/actions/workflow/status/iicdii/paseo-next-turn/ci.yml?branch=main&label=ci)](https://github.com/iicdii/paseo-next-turn/actions/workflows/ci.yml)
+[![license](https://img.shields.io/npm/l/paseo-next-turn?label=license&color=blue)](LICENSE)
 
 사용자가 다음에 보낼 만한 프롬프트를 예상해서 제안해 주는 Paseo 플러그인입니다. 사용자의 언어, 대화 맥락, 말투를 고려해서 제안하며, 대화 세션의 모델을 그대로 사용하도록 설계했습니다.
 

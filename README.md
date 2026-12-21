@@ -2,7 +2,10 @@
 
 # Next Turn for Paseo
 
-[![license](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![npm](https://img.shields.io/npm/v/paseo-next-turn?label=npm&color=blue)](https://www.npmjs.com/package/paseo-next-turn)
+[![paseo plugin](https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Fplugins.paseo.sh%2Fplugins%2Fiicdii%2Fnext-turn.json&query=%24.artifact.version&prefix=v&label=paseo%20plugin&color=blue&cacheSeconds=3600)](https://paseo.sh/plugins/iicdii/next-turn)
+[![ci](https://img.shields.io/github/actions/workflow/status/iicdii/paseo-next-turn/ci.yml?branch=main&label=ci)](https://github.com/iicdii/paseo-next-turn/actions/workflows/ci.yml)
+[![license](https://img.shields.io/npm/l/paseo-next-turn?label=license&color=blue)](LICENSE)
 
 A Paseo plugin that predicts and suggests the next prompt you might want to send. It follows your language, conversation context, and tone, using the model from your current chat session.
 
