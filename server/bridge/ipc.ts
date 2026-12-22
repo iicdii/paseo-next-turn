@@ -3,6 +3,7 @@ import { homedir } from "node:os";
 import { createHash, randomUUID } from "node:crypto";
 import {
   chmod,
+  readdir,
   stat,
   lstat,
   mkdir,
@@ -11,7 +12,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { createServer, connect, type Socket } from "node:net";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, extname, isAbsolute, join, win32 } from "node:path";
 import { once } from "node:events";
 import { normalizeOutcome, type PredictionOutcome as Reply } from "../adapters/types.ts";
 import { buildBridgeScript } from "./cli.ts";
@@ -23,21 +24,51 @@ const probe = [
   "process.stdout.write('ok')",
 ].join(" ");
 
-export function nodeCandidates(electron = !!process.versions.electron) {
-  const paths = (process.env.PATH ?? "").split(delimiter).filter(isAbsolute);
-  const name = process.platform === "win32" ? "node.exe" : "node";
+function readEnv(env: NodeJS.ProcessEnv, name: string) {
+  const key = Object.keys(env).find((k) => k.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : env[key] || undefined;
+}
+
+export function nodeCandidates(
+  electron = !!process.versions.electron,
+  platform = process.platform,
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const windows = platform === "win32";
+  const isAbs = (p: string) => (windows ? win32.isAbsolute(p) || isAbsolute(p) : isAbsolute(p));
+  const joinPath = (dir: string, file: string) =>
+    windows && (dir.includes("\\") || /^[a-z]:/i.test(dir)) ? win32.join(dir, file) : join(dir, file);
+  const paths = (readEnv(env, "PATH") ?? "")
+    .split(windows ? ";" : delimiter)
+    .filter(isAbs);
+  const name = windows ? "node.exe" : "node";
+  const home = homedir();
+  const localAppData = readEnv(env, "LOCALAPPDATA");
+  const programFiles = readEnv(env, "ProgramFiles");
+  const programFilesX86 = readEnv(env, "ProgramFiles(x86)");
+  const nvmSymlink = readEnv(env, "NVM_SYMLINK");
+  const fallbacks = windows
+    ? [
+        programFiles && joinPath(programFiles, "nodejs"),
+        programFilesX86 && joinPath(programFilesX86, "nodejs"),
+        localAppData && joinPath(joinPath(localAppData, "Programs"), "nodejs"),
+        localAppData && joinPath(joinPath(localAppData, "Volta"), "bin"),
+        nvmSymlink,
+        joinPath(home, ".volta\\bin"),
+        joinPath(home, "scoop\\apps\\nodejs\\current"),
+        joinPath(home, "scoop\\apps\\nodejs-lts\\current"),
+      ].filter((p): p is string => Boolean(p && isAbs(p)))
+    : [
+        "/opt/homebrew/bin",
+        "/usr/local/bin",
+        "/usr/bin",
+        join(home, ".vite-plus/bin"),
+        join(home, ".local/share/mise/shims"),
+      ].filter(isAbs);
   return new Set([
     ...(electron ? [] : [process.execPath]),
-    ...paths.map((path) => join(path, name)),
-    ...[
-      "/opt/homebrew/bin",
-      "/usr/local/bin",
-      "/usr/bin",
-      join(homedir(), ".vite-plus/bin"),
-      join(homedir(), ".local/share/mise/shims"),
-    ]
-      .filter(isAbsolute)
-      .map((path) => join(path, name)),
+    ...paths.map((path) => joinPath(path, name)),
+    ...fallbacks.map((path) => joinPath(path, name)),
   ]);
 }
 
@@ -80,34 +111,64 @@ export function nodeResolver(
   return () => (result ??= search());
 }
 
-// A bare Windows command can resolve to an npm .cmd shim. The wrapper
-// launches directly without cmd.exe, so leave script launches to Paseo.
+// Verify the target command resolves to a real Windows executable or batch
+// shim (including Microsoft Store Codex Desktop) before injecting launchWrap.
 export async function canWrapCommand(
   command: string,
   env: NodeJS.ProcessEnv,
   platform = process.platform,
 ) {
+  if (!command || /[\x00-\x1f]/.test(command)) return false;
   if (platform !== "win32") return true;
-  if (/\.(cmd|bat)$/i.test(command)) return false;
-  const paths = isAbsolute(command)
+  const isAbs = (p: string) => win32.isAbsolute(p) || isAbsolute(p);
+  const joinPath = (dir: string, file: string) =>
+    dir.includes("\\") || /^[a-z]:/i.test(dir) ? win32.join(dir, file) : join(dir, file);
+  const ext = win32.extname(command) || extname(command);
+  if (ext && !/^\.(?:exe|com|cmd|bat)$/i.test(ext)) return false;
+  const hasSep = /[\\/]/.test(command);
+  if (hasSep && !isAbs(command)) return false;
+  const paths = hasSep
     ? [command]
-    : (env.PATH ?? "")
+    : (readEnv(env, "PATH") ?? "")
         .split(";")
-        .filter(isAbsolute)
-        .map((dir) => join(dir, command));
-  const extensions = /\.exe$/i.test(command)
+        .filter(isAbs)
+        .map((dir) => joinPath(dir, command));
+  const extensions = ext
     ? [""]
-    : (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";");
+    : (readEnv(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD")
+        .split(";")
+        .filter(Boolean);
+  const isFile = (file: string) =>
+    stat(file).then(
+      (s) => s.isFile(),
+      () => false,
+    );
   for (const path of paths) {
-    for (const ext of extensions) {
-      const file = path + ext;
-      if (
-        await stat(file).then(
-          (s) => s.isFile(),
-          () => false,
-        )
-      )
-        return /\.(exe|com)$/i.test(file);
+    for (const candidateExt of extensions) {
+      const file = path + candidateExt;
+      if (/\.(?:exe|com|cmd|bat)$/i.test(file) && (await isFile(file)))
+        return true;
+    }
+  }
+  if (!hasSep && /^codex(?:\.exe)?$/i.test(command)) {
+    const localAppData = readEnv(env, "LOCALAPPDATA");
+    if (localAppData && isAbs(localAppData)) {
+      const packagesRoot = joinPath(localAppData, "Packages");
+      const entries = await readdir(packagesRoot, { withFileTypes: true }).catch(() => []);
+      for (const entry of entries) {
+        if (!entry.isDirectory() || !entry.name.startsWith("OpenAI.Codex_")) continue;
+        const candidate = [
+          packagesRoot,
+          entry.name,
+          "LocalCache",
+          "Local",
+          "OpenAI",
+          "Codex",
+          "bin",
+          "codex.exe",
+        ].reduce(joinPath);
+        if (await isFile(candidate)) return true;
+      }
     }
   }
   return false;

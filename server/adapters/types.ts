@@ -5,6 +5,7 @@ export type Turn = {
   lastAssistantMessageId?: string | null;
   sessionId: string | null;
   tone?: "formal" | "informal" | null;
+  shorthand?: boolean;
   answer: string;
   users: string[];
   userMessageIds?: string[];

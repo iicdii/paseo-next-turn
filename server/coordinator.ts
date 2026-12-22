@@ -332,7 +332,15 @@ export async function readTurn(
   }
   const answer = parts.join("\n\n");
   if (!answer) return null;
-  const tone = detectKoreanPoliteness(users.at(-1) ?? "");
+  const tone =
+    [...users].reverse().map(detectKoreanPoliteness).find(Boolean) ?? null;
+  const shorthand = users
+    .slice(-3)
+    .some((u) =>
+      /(?:^|\s)(?:ㅇㅇ|ㄱㄱ|ㅇㅋ)(?:\s|$|[.!?;,~])|(?:임|음|함|됨|셈)[.!?;,~ㅋㅎ]*$/m.test(
+        u.trim(),
+      ),
+    );
   const item = segment[lastAssistant].item;
   const token = item.type === "assistant_message" ? item.messageId : null;
   const turn: Turn = {
@@ -346,6 +354,7 @@ export async function readTurn(
     hasOlder: page.hasOlder,
     sessionId: a.runtimeInfo?.sessionId ?? null,
     tone: tone === "casual" ? "informal" : tone,
+    ...(shorthand && { shorthand: true }),
     profile: a.provider,
     model: currentModel(a),
     agentId,
@@ -695,7 +704,6 @@ export class Coordinator {
   }
   private canResume(s: Session, completionRenewal = false) {
     return (
-      s.completed > 0 &&
       !s.inferred &&
       (!s.evaluatedFocused || (completionRenewal && s.skippedSwitch)) &&
       !s.pending &&
@@ -962,7 +970,7 @@ export class Coordinator {
       signal.addEventListener("abort", onAbort, { once: true });
     });
     const wait = <T>(p: Promise<T>) => Promise.race([p, abort]);
-    arm(manual ? 8000 : 300);
+    arm(manual ? 12000 : 300);
     try {
       const initial = s.currentIdentity?.();
       const observed = s.observedIdentity;
@@ -1034,7 +1042,7 @@ export class Coordinator {
         if (!isCurrent()) return false;
         if (tier > 1 && !s.gracedFocused()) return skip("unfocused");
         if (tier > 1 && !manual && !s.completionFocused() && !prefs.onSwitch)
-          return skip("on_switch_disabled");
+          return skip(!s.completed ? "history_only" : "on_switch_disabled");
         if (!validSuggestion(text) || approvesRiskyAction(text, turn.answer, tier === 1 ? "verbatim" : "generated")) return skip("filtered");
         s.evaluated = true;
         this.publish(s, {
@@ -1051,13 +1059,13 @@ export class Coordinator {
       if (turn.profile === "antigravity") return skip("local_only_provider");
       if (profile.mode !== "auto" || this.adapters.length === 1)
         return skip("extract_only");
-      if (!manual && !s.completed) return skip("history_only");
+      if (!manual && !s.completed && !prefs.onSwitch) return skip("history_only");
       if (!focused) return skip("unfocused");
       if (!manual && !s.completionFocused() && !prefs.onSwitch)
         return skip("on_switch_disabled");
       const useBridge = profile.bridge;
       if (!profile.helper && !useBridge) return skip("tier3_locked");
-      arm(manual ? 8000 : Math.max(...this.adapters.map((a) => a.timeoutMs)));
+      arm(manual ? 12000 : Math.max(...this.adapters.map((a) => a.timeoutMs)));
       const route = await wait(
         resolveRoute(api, turn.profile, turn.model, {
           // Resolve inherited local-only providers even with the bridge off.
@@ -1098,7 +1106,7 @@ export class Coordinator {
       };
       let context = adapter.tier === 3 ? selectContext() : undefined;
       if (adapter.tier === 3 && !context) return skip("sensitive_context");
-      arm(manual ? 8000 : adapter.timeoutMs);
+      arm(manual ? 12000 : adapter.timeoutMs);
       if (Date.now() >= deadline) {
         expire();
         return false;
@@ -1106,7 +1114,7 @@ export class Coordinator {
       if (!isCurrent()) return false;
       if (!canStart()) return skip("unfocused");
       if (!manual && !s.completionFocused() && !prefs.onSwitch)
-        return skip("on_switch_disabled");
+        return skip(!s.completed ? "history_only" : "on_switch_disabled");
       const finish = this.limits.reserve(turn.profile, manual);
       if (typeof finish === "string") return skip(finish);
       s.paid = true;
@@ -1124,7 +1132,7 @@ export class Coordinator {
           let result = await invoke(adapter);
           if (adapter === bridge && result.kind === "unavailable" && result.spent === "none") {
             unspent = true;
-            const budget = manual ? 8000 : helper?.timeoutMs ?? 0;
+            const budget = manual ? 12000 : helper?.timeoutMs ?? 0;
             if (result.cause !== "stale_turn" && helper && available(helper) &&
                 Date.now() < deadline && start + budget - Date.now() >= 2500 &&
                 isCurrent() && canStart() && (manual || s.completionFocused() || prefs.onSwitch)) {

@@ -5,13 +5,14 @@ import { connect } from "node:net";
 import { createInterface } from "node:readline";
 import { Coordinator } from "../server/coordinator.ts";
 import type { Api } from "../server/route.ts";
-import { mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { once } from "node:events";
 import { setTimeout as wait } from "node:timers/promises";
 import {
   canWrapCommand,
+  nodeCandidates,
   nodeResolver,
   startBridge,
 } from "../server/bridge/ipc.ts";
@@ -339,7 +340,7 @@ test("open hook respects existing wraps, background, history and No-Go providers
   ])
     assert.equal(await call(o), undefined);
   assert.equal(reads, 0);
-  assert.equal(inSessionBridge(() => undefined).timeoutMs, 5500);
+  assert.equal(inSessionBridge(() => undefined).timeoutMs, 6500);
   assert.equal((await call())?.wrap?.[0], process.execPath);
   for (const base of ["claude", "antigravity", "custom-provider"])
     assert.equal(await call({}, base), undefined);
@@ -417,7 +418,7 @@ test("Codex IPC exposes only sanitized rate limit metadata", async (t) => {
   await f.closed;
 });
 
-test("standalone Node probe is cached, rejects invalid candidates and declines Windows scripts", async (t) => {
+test("standalone Node probe is cached, discovers Windows Node paths, and wraps Windows .cmd and Microsoft Store Codex", async (t) => {
   const signal = new AbortController().signal;
   const dir = await directory(t);
   const none = nodeResolver(signal, new Set([dir, join(dir, "missing")]));
@@ -425,8 +426,57 @@ test("standalone Node probe is cached, rejects invalid candidates and declines W
   const find = nodeResolver(signal, new Set([dir, process.execPath]));
   assert.equal(find(), find());
   assert.equal(await find(), process.execPath);
-  for (const script of ["codex.cmd", "OPENCODE.BAT"])
-    assert.equal(await canWrapCommand(script, {}, "win32"), false);
+
+  const winCandidates = nodeCandidates(true, "win32", {
+    Path: "C:\\Tools\\Node",
+    ProgramFiles: "C:\\Program Files",
+    LOCALAPPDATA: "C:\\Users\\user\\AppData\\Local",
+    NVM_SYMLINK: "C:\\nvm4w\\nodejs",
+  });
+  for (const expected of [
+    "C:\\Tools\\Node\\node.exe",
+    "C:\\Program Files\\nodejs\\node.exe",
+    "C:\\Users\\user\\AppData\\Local\\Programs\\nodejs\\node.exe",
+    "C:\\Users\\user\\AppData\\Local\\Volta\\bin\\node.exe",
+    "C:\\nvm4w\\nodejs\\node.exe",
+  ]) {
+    assert.ok(winCandidates.has(expected), expected);
+  }
+
+  // Case-insensitive Path/Pathext object spread on Windows + .cmd/.bat/.exe support.
+  const binDir = join(dir, "npm-bin");
+  await mkdir(binDir, { recursive: true });
+  await writeFile(join(binDir, "codex.cmd"), "@echo off\r\n");
+  await writeFile(join(binDir, "opencode.bat"), "@echo off\r\n");
+  await writeFile(join(binDir, "bad.ps1"), "Write-Host hi\n");
+  const spreadWinEnv = { Path: binDir, Pathext: ".COM;.EXE;.BAT;.CMD" };
+  assert.equal(await canWrapCommand("codex", spreadWinEnv, "win32"), true);
+  assert.equal(await canWrapCommand("opencode", spreadWinEnv, "win32"), true);
+  assert.equal(await canWrapCommand(join(binDir, "codex.cmd"), {}, "win32"), true);
+  assert.equal(await canWrapCommand(join(binDir, "bad.ps1"), spreadWinEnv, "win32"), false);
+  assert.equal(await canWrapCommand("missing-codex", spreadWinEnv, "win32"), false);
+
+  // Microsoft Store Codex Desktop package fallback when codex is absent from Path.
+  const storeBin = join(
+    dir,
+    "Packages",
+    "OpenAI.Codex_26.300.0_x64__2p2nqsd0c76g0",
+    "LocalCache",
+    "Local",
+    "OpenAI",
+    "Codex",
+    "bin",
+  );
+  await mkdir(storeBin, { recursive: true });
+  await writeFile(join(storeBin, "codex.exe"), "MZ");
+  assert.equal(
+    await canWrapCommand("codex", { Path: "", LocalAppData: dir }, "win32"),
+    true,
+  );
+  assert.equal(
+    await canWrapCommand("opencode", { Path: "", LocalAppData: dir }, "win32"),
+    false,
+  );
 });
 
 test(
@@ -692,7 +742,7 @@ async function nativeSession(t: TestContext) {
     config: { get: async () => ({ config: { providers: {} } }) },
     providers: { snapshot: async () => ({ entries: [{ provider: "codex", launchWrap: true }] }) },
   } as unknown as Api;
-  const c = new Coordinator(async () => nextTurnSettings.schema.parse({}), [
+  const c = new Coordinator(async () => nextTurnSettings.schema.parse({ onSwitch: false }), [
     f.adapter, { tier: 3, timeoutMs: 6500, predict: async () => {
       helpers++;
       return "Please check the results.";
@@ -799,7 +849,7 @@ test("legacy Codex is bypassed and a lost v2 request is never retried", async t 
     providers: { snapshot: async () => ({ entries: [{ provider: "codex", launchWrap: true }] }) },
   } as unknown as Api;
   let count = 0;
-  const c = new Coordinator(async () => nextTurnSettings.schema.parse({}), [
+  const c = new Coordinator(async () => nextTurnSettings.schema.parse({ onSwitch: false }), [
     inSessionBridge(() => bridge), { tier: 3, timeoutMs: 6500, predict: async () => {
       count++;
       return "Please check the results.";

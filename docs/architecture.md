@@ -1,12 +1,12 @@
 # 아키텍처
 
-이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `v0.1.2`)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
+이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `v0.1.3`)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
 
 ## 1. 제품 경계와 핵심 원칙
 
 ### 대상 환경과 버전 가드
 
-- 패키지 이름: `paseo-next-turn` (`v0.1.2`)
+- 패키지 이름: `paseo-next-turn` (`v0.1.3`)
 - 플러그인 ID: `next-turn`
 - 최소 Paseo 버전: `>=0.21.5` (`agent.open.before`의 `PluginLaunchWrap`, `paseo.providers.snapshot()`, `paseo.config.get()`, `addChatFooterItem`, `addComposerPillItem`, `defineSubscription`, `defineTranslations`, `useComposers`, `addAction`, `addKeybinding`, `addCommandCenterItem` 계약 기준)
 - 방어적 런타임 가드: 모바일 앱 배포 지연이나 구버전 클라이언트 접속에 대비해 `index.client.tsx` 진입부에서 `if (!client.addChatFooterItem) return () => {};`로 기여 API 존재 여부를 먼저 확인한다.
@@ -26,7 +26,7 @@
 - **메인 세션 스트림 보호와 정직한 격리 경계:**
   - Tier 2 인-세션 브리지(`in-session-bridge`, `agent.open.before` `PluginLaunchWrap`)는 **Fail-open 메인 스트림 보호**를 최우선 불변식으로 둔다. 플러그인이 리로드되거나 브리지와 데몬 사이의 로컬 IPC 소켓이 끊겨도 Paseo와 하네스 간 메인 stdio 파이프는 절대 닫지 않고 투명 패스스루를 유지하며, 다른 플러그인이 이미 `request.wrap`을 점유한 에이전트에는 개입하지 않는다.
   - 브리지를 쓸 수 없는 환경의 보조 폴백인 Tier 3 단발 격리 헬퍼(`isolated-helper`)는 내장 도구, MCP 서버, 디스크 세션 대화록 파일, 사용자 및 프로젝트 훅을 끈다. 다만 CLI가 강제하는 조직 관리 정책(Managed policy) 훅은 우회할 수 없고, 다른 Paseo 플러그인이 `agent.open.before` 훅에서 동적으로 주입하는 환경변수나 래퍼(`wrap`)는 별도 헬퍼 프로세스에 적용되지 않는다는 한계를 문서와 설정 화면에 명시한다.
-- **자동 기본값, 토큰 절약 선택지, 유령 과금 차단:** 공급자 프로필의 기본값은 자동 제안(`mode: "auto"`, `bridge: true`, `helper: true`)으로, 매 턴 무과금 로컬 추출(`extract-only`)을 먼저 시도한 뒤 자격 있는 공급자에서만 Tier 2 인-세션 브리지나 Tier 3 격리 헬퍼를 실행한다. 토큰을 아끼고 싶은 사용자는 설정에서 프로필마다 `extract-only`('무료 문장 추출만')로 전환하거나 브리지·헬퍼를 끌 수 있으며, Antigravity 등 미지원 공급자는 무과금 로컬 추출 전용으로 동작한다. 자동 Tier 2 및 Tier 3 모델 추론은 3분 활동 리스(사용자 활동 15초 스로틀, 턴 완료, 수동 요청 직전 포커스 갱신으로 유지)가 살아 있는 포커스된 단일 대화(빈 입력창, 메시지 대기열 및 권한 대기 없음)에서만 실행하며, 플러그인 로드 전에 이미 끝나 있던 기존 대화에서는 무료 Tier 1 추출만 1회 평가하고 자동 유료 추론은 실행하지 않는다. 모든 모델 추론 경로는 확정 표시 마감을 넘기면 폐기하고 타임아웃이 반복되면 **실행 전 서킷 브레이커**가 호출 자체를 중지한다.
+- **자동 기본값, 토큰 절약 선택지, 유령 과금 차단:** 공급자 프로필의 기본값은 자동 제안(`mode: "auto"`, `bridge: true`, `helper: true`)으로, 매 턴 무과금 로컬 추출(`extract-only`)을 먼저 시도한 뒤 자격 있는 공급자에서만 Tier 2 인-세션 브리지나 Tier 3 격리 헬퍼를 실행한다. 토큰을 아끼고 싶은 사용자는 설정에서 프로필마다 `extract-only`('무료 문장 추출만')로 전환하거나 브리지·헬퍼를 끌 수 있으며, Antigravity 등 미지원 공급자는 무과금 로컬 추출 전용으로 동작한다. 자동 Tier 2 및 Tier 3 모델 추론은 3분 활동 리스(사용자 활동 15초 스로틀, 턴 완료, 수동 요청 직전 포커스 갱신으로 유지)가 살아 있는 포커스된 단일 대화(빈 입력창, 메시지 대기열 및 권한 대기 없음)에서만 실행한다. 포커스되지 않은 화면 내 가시 탭에서는 무료 Tier 1 추출만 1회 평가해 토큰을 쓰지 않으며, 이미 끝나 있던 기존 대화 탭이나 다른 탭에 있는 동안 완료된 대화 탭의 빈 입력창에 포커스하면 `onSwitch`('돌아온 대화도 제안 만들기', 기본 켜짐)에 따라 턴당 최대 1회만 AI 제안을 생성한다(`onSwitch`가 꺼져 있으면 기존 탭은 `history_only`로 건너뛴다). 모든 모델 추론 경로는 확정 표시 마감을 넘기면 폐기하고 타임아웃이 반복되면 **실행 전 서킷 브레이커**가 호출 자체를 중지한다.
 
 ### 디렉터리 구조
 
@@ -43,9 +43,9 @@ docs/
   README.md              문서 체계 안내 및 ADR·CIR 색인
   architecture.md        정본 아키텍처 사양서
   adr/                   아키텍처 결정 기록 (ADR-000 템플릿, ADR-001 ~ ADR-005; ADR-003은 ADR-005로 대체)
-  cir/                   변경 의도 기록 (CIR-000 템플릿, CIR-001 ~ CIR-005)
+  cir/                   변경 의도 기록 (CIR-000 템플릿, CIR-001 ~ CIR-006)
 paseo-plugin.json        매니페스트 (id "next-turn", Paseo >=0.21.5, 8개 비영어 번역)
-package.json             패키지 설정 (name "paseo-next-turn", v0.1.2, pnpm, dependencies 0개)
+package.json             패키지 설정 (name "paseo-next-turn", v0.1.3, pnpm, dependencies 0개)
 tsconfig.json            모바일 호환 컴파일러 설정 (lib ["ES2023"], "DOM" 미포함)
 OVERVIEW.md              레지스트리 상세 페이지 (OVERVIEW.ko.md, OVERVIEW.zh-CN.md 문장 단위 동기화)
 index.client.tsx         클라이언트 엔트리 (API 가드, 폴백 푸터 카드, 비콘, 액션·단축키, 설정, Web 인라인 placeholder·Tab)
@@ -54,7 +54,7 @@ shared/
   contracts.ts           설정 스키마, suggestion.watch 구독 및 suggestion.* RPC 계약
   context.ts             Tier 3 폴백용 4,000 코드 포인트 문맥 선별기, 최초 목표 캐시, 시크릿 스킵·마스킹
   extract.ts             Tier 1 로컬 후속 문장 추출기 (ko 존댓말·반말 보존 및 en 지원)
-  filter.ts              문자 체계별 코드 포인트 길이, 명령·경로·URL·자격증명 차단, 9개 언어 고위험 필터
+  filter.ts              문자 체계별 가중 길이 예산, 한국어 구어체·존댓말 감지, 시크릿 및 파괴형 셸 페이로드 필터
 client/
   i18n.ts                defineTranslations 호출
   i18n-resources.ts      Paseo 9개 언어 UI 번역 리소스
@@ -97,11 +97,11 @@ test/
    - **엄격한 스키마 및 외부 서버 제외:** 순환 상속, 비활성 공급자, 알 수 없는 커스텀 필드(`.strict()` 위반), 외부 서버에 붙는 OpenCode 설정(`PASEO_OPENCODE_SERVER_URL`, `PASEO_OPENCODE_SERVER_PASSWORD`, 외부 URL·`attach` 플래그), 커스텀 데이터 디렉터리(`--app-data-dir`, `--app_data_dir`, `APP_DATA_DIR`)를 지정한 Antigravity 설정은 즉시 `null`을 반환해 `extract-only`로 닫힌다.
    - **Tier 2(`canBridge`)와 Tier 3(`canHelp`) 자격 분리:**
      - `canBridge(route)`: `route.launchWrap === true`이면서 `route.base`가 `"codex"` 또는 `"opencode"`일 때만 참이다. Tier 2는 Paseo가 조립한 원본 실행 명령과 환경을 그대로 감싸므로 세션 모델 상속(`allowSessionModel: true`)과 `options`, `params`, `model_provider`가 있는 프로필도 안전하게 지원한다.
-     - `canHelp(route, platform)`: `route.base`가 `"claude"` 또는 `"codex"`이고 명시적 모델(`"default"`, `"auto"` 제외)이 확정되었으며, 임의 래퍼 스크립트나 상대 경로, `.`/`..` 세그먼트, 추가 `args`, `options`, `params`, 커스텀 Codex 프로필(`model_provider` 포함)이 없는 기본 명령어 이름 또는 플랫폼별(`darwin`, `linux`, `win32`) 정규 절대 경로 표준 실행 파일(`claude`, `codex`, Windows의 `.exe`)일 때만 참이다. 단독 헬퍼 프로세스가 재현할 수 없는 커스텀 실행 구성은 Tier 3로 열지 않는다.
+     - `canHelp(route, platform)`: `route.base`가 `"claude"` 또는 `"codex"`이고 명시적 모델(`"default"`, `"auto"` 제외)이 확정되었으며, 임의 래퍼 스크립트나 상대 경로, `.`/`..` 세그먼트, 추가 `args`, `options`, `params`, 커스텀 Codex 프로필(`model_provider` 포함)이 없는 기본 명령어 이름 또는 플랫폼별(`darwin`, `linux`, `win32`) 정규 절대 경로 표준 실행 파일(`claude`, `codex`, Windows의 `.exe` 및 `.cmd`)일 때만 참이다. 단독 헬퍼 프로세스가 재현할 수 없는 커스텀 실행 구성은 Tier 3로 열지 않는다.
    - **환경변수 비노출 원칙:** 병합된 `env`와 `envOverrides`는 비공개 `route.launch()` 클로저 내부에만 보관해 `JSON.stringify(route)`, 로그, 설정 진단, 구독 이벤트에 절대 노출되지 않는다.
-2. **Paseo Desktop 독립 Node 런타임 프로브 및 Windows 스크립트 가드 (`server/bridge/ipc.ts`):**
-   - Paseo 데몬과 Desktop 앱은 자식 프로세스를 띄우기 전에 `ELECTRON_RUN_AS_NODE`를 제거하므로 Electron 실행 파일을 `wrap[0]`에 넣을 수 없다. `nodeResolver`는 `ELECTRON_RUN_AS_NODE`를 제거한 환경에서 후보 바이너리를 1회 프로브해 순수 Node 런타임임이 검증된 절대 경로만 캐시해 재사용한다.
-   - 브리지는 `cmd.exe` 없이 대상 명령을 직접 실행하므로 Windows에서 대상 명령이 `.cmd` 또는 `.bat` 스크립트로 해석되면(`canWrapCommand === false`) 래퍼를 걸지 않고 Paseo 기본 실행에 맡긴다.
+2. **Paseo Desktop 독립 Node 런타임 프로브 및 Windows 실행 경로 해석 (`server/bridge/ipc.ts`, `server/bridge/cli.ts`):**
+   - Paseo 데몬과 Desktop 앱은 자식 프로세스를 띄우기 전에 `ELECTRON_RUN_AS_NODE`를 제거하므로 Electron 실행 파일을 `wrap[0]`에 넣을 수 없다. `nodeResolver`는 `Path` 및 Windows 표준 Node 설치 경로(`ProgramFiles\nodejs`, `LOCALAPPDATA\Programs\nodejs`, `Volta`, `NVM_SYMLINK`, `scoop`)를 포함한 후보 바이너리를 `ELECTRON_RUN_AS_NODE`가 제거된 환경에서 1회 프로브해 순수 Node 런타임임이 검증된 절대 경로만 캐시해 재사용한다.
+   - Windows에서는 복사된 환경변수 객체의 키 대소문자(`Path`, `Pathext`, `LocalAppData`, `ComSpec`)를 구분하지 않고 조회하며, `.exe`/`.com` 실행 파일과 npm/pnpm `.cmd`/`.bat` 심(`cmd.exe /d /s /c` verbatim 인자 이스케이프, `NoDefaultCurrentDirectoryInExePath=1`, `windowsHide: true`), Microsoft Store Codex 패키지(`%LOCALAPPDATA%\Packages\OpenAI.Codex_*\LocalCache\Local\OpenAI\Codex\bin\codex.exe`)를 모두 지원한다.
 3. **하위 프로세스 생명주기 (`spawnProcess` / `terminateProcess`):**
    - 데몬이 직접 실행하는 모든 보조 프로세스(독립 Node 프로브, Tier 3 격리 헬퍼, 원장 세션 정리 명령)는 `@getpaseo/plugin/server`의 `spawnProcess`와 `terminateProcess`만 사용한다(`test/boundaries.test.ts`로 강제).
 
@@ -111,12 +111,12 @@ test/
 - 포커스되지 않은 화면 내 가시 탭(Visible 등급)의 즉시 제안 경로이자, Tier 2와 Tier 3가 꺼져 있거나 스킵·타임아웃되었을 때의 기본 폴백으로 동작한다.
 - **지원 언어 범위:** 규칙 정확도가 검증된 **한국어(`ko`)와 영어(`en`)만 지원**하며, 그 외 언어에서는 무표시(`null`)로 처리한다.
 - 에이전트 마지막 답변에서 코드 펜스, 인용 블록, 들여쓰기 로그를 제외한 마지막 문단만 검사하며, 에이전트가 단일하고 위험도가 낮은 다음 행동을 직접 제안했을 때만 변환한다.
-- **한국어 어조(존댓말/반말) 보존:** 대화 내 최근 사용자 자연어 발화의 종결 어미(없으면 에이전트 제안 문장의 격식)를 판별해 존댓말 사용자에게는 `"실패한 두 테스트의 공통 원인을 비교해 주세요."`, 반말 사용자에게는 `"실패한 두 테스트의 공통 원인을 비교해 줘."`로 맞춘다.
-- 양자택일 질문(`or`, `vs`, `아니면`, `둘 중` 등), 9개 언어 고위험 행동 어휘, 막연한 지시어(`"Should I do that?"`), 단순 완료 보고에서는 제안을 생성하지 않는다.
+- **한국어 어조(존댓말/반말·구어체) 보존:** 대화 내 최근 사용자 자연어 발화의 종결 어미(명사형 반말 `~임`, `~음`, `~함`, `~됨` 및 구어 축약 `ㅇㅇ`, `ㄱㄱ` 포함; 없으면 에이전트 제안 문장의 격식)를 판별해 존댓말 사용자에게는 `"실패한 두 테스트의 공통 원인을 비교해 주세요."`, 반말 사용자에게는 `"실패한 두 테스트의 공통 원인을 비교해 줘."`로 맞춘다.
+- 양자택일 질문(`or`, `vs`, `아니면`, `둘 중` 등), 의문사 개방형 질문, 막연한 단독 지시어(`"Should I do that?"`), 단순 완료 보고, 시크릿·파괴형 셸 페이로드에서는 제안을 생성하지 않는다.
 
 ### 2.3 Tier 2: 인-세션 `launchWrap` 브리지 (`in-session-bridge`, Codex 및 OpenCode v2 기본 활성화)
 
-프로필 모드가 `auto`(기본값)이고 인-세션 브리지(`bridge: true`, 기본값)가 켜진 경우, `agent.open.before`에서 투명 패스스루 브리지(`server/bridge/cli.ts`)로 원본 하네스 프로세스를 감싸고 소유자 전용 로컬 IPC(`0o700` 디렉터리, `0o600` Unix 도메인 소켓 또는 Windows Named Pipe)로 데몬과 통신한다. 자동 표시 마감은 `5,500 ms`다.
+프로필 모드가 `auto`(기본값)이고 인-세션 브리지(`bridge: true`, 기본값)가 켜진 경우, `agent.open.before`에서 투명 패스스루 브리지(`server/bridge/cli.ts`)로 원본 하네스 프로세스를 감싸고 소유자 전용 로컬 IPC(`0o700` 디렉터리, `0o600` Unix 도메인 소켓 또는 Windows Named Pipe)로 데몬과 통신한다. 자동 표시 마감은 `6,500 ms`다.
 
 - IPC `hello`에서 Codex는 `proto >= 2`, OpenCode는 기본값인 1부터 허용한다. 규격 미지원이 확인되거나 마지막 정상 샘플 이후 최신 턴 불일치가 3회 누적되면 해당 에이전트의 브리지를 다음 연결까지 제외한다.
 - Tier 2 미실행이 확실하고 턴이 유효할 때에만 기존 예약에서 Tier 3를 한 번 시도한다. 원래 기산점 기준으로 2,500 ms 이상 남아야 하며 프로필, 포커스, 시크릿 검사를 다시 거친다. 오래된 턴은 `busy`, 연결 중단 등 비용이 불확실한 실패는 `unavailable`이다. 빈 응답이나 속도 제한에도 재시도하지 않는다.
@@ -148,7 +148,7 @@ test/
 
 ### 2.4 Tier 3: 단발 격리 헬퍼 폴백 (`isolated-helper`, Claude Code 및 기본 Codex 기본 활성화)
 
-Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 없는 환경에서, Claude Code 또는 기본 Codex 프로필이 `mode: "auto"`(기본값)이고 단발 격리 헬퍼(`helper: true`, 기본값 켜짐)가 활성화된 경우에 동작한다. 자동 표시 마감은 `6,500 ms`다.
+Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 없는 환경에서, Claude Code 또는 기본 Codex 프로필이 `mode: "auto"`(기본값)이고 단발 격리 헬퍼(`helper: true`, 기본값 켜짐)가 활성화된 경우에 동작한다. 자동 표시 마감은 `12,000 ms`다.
 
 - **공통 실행 보호 (`server/adapters/helper.ts`):** 데몬 데이터 폴더 아래 하네스별 고정 빈 디렉터리(`claude-empty-cwd`, `codex-empty-cwd`)를 `0o700` 권한으로 생성하고 실행 전 디렉터리가 실제로 비어 있는지 확인한다. 프로필별 동시 실행을 1개로 잠그며, 4,000 코드 포인트 선별 문맥은 반드시 `stdin`으로만 전달하고 즉시 EOF를 닫는다.
 - **Claude Code 격리 헬퍼 (`server/adapters/claude-helper.ts`):**
@@ -157,9 +157,9 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
   ```
 - **Codex 격리 헬퍼 (`server/adapters/codex-helper.ts`):**
   ```text
-  codex exec --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only --output-last-message <outFile> --disable shell_tool --disable apps --disable plugins --disable multi_agent --disable multi_agent_v2 -c web_search="disabled" -c mcp_servers={} -c model_reasoning_effort="low" -c notify=[] --model <model> -
+  codex exec --json --ephemeral --ignore-user-config --ignore-rules --skip-git-repo-check --sandbox read-only --output-last-message <outFile> --disable shell_tool --disable apps --disable plugins --disable multi_agent --disable multi_agent_v2 -c web_search="disabled" -c mcp_servers={} -c model_reasoning_effort="low" -c notify=[] --model <model> -
   ```
-  임시 출력 파일(`<outFile>`, `0o600`)은 응답을 읽은 직후 `finally` 블록에서 즉시 삭제한다.
+  JSONL 스트림에서 `turn.completed`가 도착하는 즉시 최종 응답을 회수하고 잔여 종료 대기 프로세스를 정리하며, 임시 출력 파일(`<outFile>`, `0o600`)은 `finally` 블록에서 즉시 삭제한다.
 
 ---
 
@@ -174,7 +174,7 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
 - RPC(`defineRpc`):
   - `suggestion.accept` (입력 `{ agentId: string, epoch: number, suggestionId: string }`, 출력 `boolean`)
   - `suggestion.dismiss` (입력 `{ agentId: string, epoch: number, suggestionId: string }`, 출력 `boolean`)
-  - `suggestion.request` (입력 `{ agentId: string, viewerId?: string, seq?: number, leaseMs?: number, replaceSuggestionId?: string }`, 출력 `boolean`, 활성 `ready` 제안 교체 시 `replaceSuggestionId` 일치 필수, 수동 요청 마감 `8,000 ms`)
+  - `suggestion.request` (입력 `{ agentId: string, viewerId?: string, seq?: number, leaseMs?: number, replaceSuggestionId?: string }`, 출력 `boolean`, 활성 `ready` 제안 교체 시 `replaceSuggestionId` 일치 필수, 수동 요청 마감 `12,000 ms`)
   - `suggestion.release` (입력 `{ agentId: string, viewerId: string, seq?: number, reason: "typing" | "unfocused" | "hidden", expired?: boolean }`, 출력 `boolean`, `expired: true`는 기존 포커스 등록 이력이 있는 시청자의 3분 자연 만료만 구분)
   - `suggestion.presence` (입력 `{ agentId: string, viewerId: string, seq?: number, focused: boolean, manual?: boolean, focusSeq?: number, turnSeq?: number, leaseMs: number }`, `leaseMs` 범위 `0..180000`, 출력 `boolean`)
   - `suggestion.diagnostics` (입력 `{}`, 출력 `Array<{ at: number, provider?: string, reason: DiagnosticReason, tier?: 1 | 2 | 3, latencyMs?: number }>`, 최근 최대 10건; 구버전 클라이언트 스트림 호환을 위해 `SuggestionWatchEvent`의 `SkipReason`은 고정하고 진단 조회에서만 `local_only_provider`, `extract_only`, `history_only`, `unfocused`, `on_switch_disabled`를 포함한 `DiagnosticReason`을 사용하며 미지원 코드는 `"unavailable"`로 폴백)
@@ -190,7 +190,7 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
 
 ### 3.3 가시성(Visible)과 포커스(Focused) 분리, 비동기 탭 복귀, 유예 제어
 
-- **Visible 등급 및 기존 대화 1회 무료 추출 (`client/visibility.ts`, `server/coordinator.ts`):** `addComposerPillItem` 비콘이 `useWorkspaceLayout`으로 활성 탭 표시 여부를 확인하고, `useInterest`가 단일 소유자(`store.owner`), `AppState === "active"`, 빈 입력창(`prompt === ""`)일 때만 `suggestion.watch` 구독을 연다. 보이는 탭 전체에서 무과금 Tier 1 카드를 표시하며, 플러그인 로드 전에 이미 끝나 있던 기존 대화 탭을 처음 열 때도(`completed === 0`, `!evaluated`) 비용 없는 Tier 1 무료 추출만 1회 자동 평가한다(과거 세션의 유료 AI 추론은 자동 실행하지 않으며 수동 요청 시에만 허용한다).
+- **Visible 등급 및 기존 대화 포커스 평가 (`client/visibility.ts`, `server/coordinator.ts`):** `addComposerPillItem` 비콘이 `useWorkspaceLayout`으로 활성 탭 표시 여부를 확인하고, `useInterest`가 단일 소유자(`store.owner`), `AppState === "active"`, 빈 입력창(`prompt === ""`)일 때만 `suggestion.watch` 구독을 연다. 포커스되지 않은 화면 내 가시 탭 전체에서는 무과금 Tier 1 카드만 1회 평가해 토큰을 쓰지 않는다. 플러그인 로드 전에 이미 끝나 있던 기존 대화 탭(`completed === 0`)의 빈 입력창에 포커스하면 `onSwitch`가 켜져 있을 때 Tier 1에 추출할 문장이 없는 경우 1회 자동 AI 제안을 생성하며, `onSwitch`가 꺼져 있으면 `history_only`로 건너뛰고 수동 요청 시에만 실행한다.
 - **Focused 등급, 자연스러운 활동 리스 유지, 비동기 탭 복귀(`onSwitch`), `1.5초` 유예 권한 분리 (`client/visibility.ts`, `client/store.ts`, `server/coordinator.ts`):**
   - 활성 탭에 머무는 동안 사용자 활동(`onUserActivity`: 마우스, 클릭, 키보드, 스크롤, 터치 입력의 `15초` 스로틀 감지), 긴 턴 완료 직후 `turnSeq` 증가에 따른 포커스 갱신, 수동 요청(`request`) 직전 포커스 갱신으로 `3분`(`180,000 ms`) 활동 리스(`suggestion.presence`)를 자연스럽게 유지한다.
   - 자동 Tier 2 및 Tier 3 추론은 구독 활성화(`sub.ready`) 이후 단조 순번(`seq`)이 검증된 살아 있는 포커스 리스(`liveFocused`)가 있을 때만 시작한다. `onSwitch: false`에서는 턴 완료 시점의 `seqAtCompletion`보다 같거나 앞선 연속 포커스 시작 순번(`focusSeq`)과 현재 `turnSeq`가 인과적으로 확인될 때만 완료 시점 유료 추론을 허용하며, 실제 블러(`expired` 미전송)와 3분 자연 만료(`expired: true`, 기존 포커스 등록 필수)를 명시적 프로토콜로 구분해 패킷 역전·비대칭 지연에서도 탭 복귀 우회와 긴 턴 제안 누락을 함께 막는다.
@@ -219,7 +219,7 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 - `addAction`, `addCommandCenterItem`, `addKeybinding`으로 다음 3개 에이전트 컨텍스트 액션을 등록한다.
   - `accept`: `Mod+Alt+Enter` (제안 수락)
   - `dismiss`: `Mod+Alt+Backspace` (제안 닫기)
-  - `request`: `Mod+Alt+/` (수동 초안 요청, 마감 `8,000 ms`)
+  - `request`: `Mod+Alt+/` (수동 초안 요청, 마감 `12,000 ms`)
 - `addSettingsScreen`에서는 다음 설정과 안전 진단을 제공한다.
   - 전역 자동 제안 스위치(`enabled`), 제안 언어(`auto` 및 9개 언어), 비동기 탭 복귀 시 미제안 완료 턴 1회 제안(`onSwitch`, '돌아온 대화도 제안 만들기', **기본값 켜짐**, 경과 시간 제한 없음)
   - Desktop/Web 기기 전용 `Tab` 수락 스위치(`deviceSettings.tab`, `scope: "device"`, **기본값 켜짐**, 지금 사용 중인 PC와 브라우저에만 적용되며 다른 기기에는 동기화되지 않음; 꺼 두어도 Desktop/Web 인라인 `placeholder` 제안 표시와 `Mod+Alt+*` 단축키는 그대로 동작)
@@ -252,14 +252,14 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
   - **절단 전 고신뢰 시크릿 스킵:** 길이 절단 전에 전체 대상 메시지를 검사해 개인키 헤더, `sk-`/`ghp_`/`github_pat_` 토큰, AWS `AKIA`/`ASIA` 키, `Bearer` 토큰, 자격증명 포함 URL, 따옴표 유무와 무관한 비밀 키 할당문(`api_key`, `password`, `secret`, `token`, `authorization` 등)이 하나라도 있으면 마스킹하지 않고 모델 호출 자체를 건너뛴다(`reason: "sensitive_context"`).
   - **저신뢰 불투명 토큰 마스킹:** 32자 이상 16진수 문자열과 40자 이상 Base64 계열 토큰은 `[REDACTED]`로 마스킹한다.
 
-### 5.2 문자 체계별 품질 및 9개 언어 안전 필터 (`shared/filter.ts`)
+### 5.2 문자 체계별 품질 및 Codex 수준 안전 필터 (`shared/filter.ts`)
 
-모든 계층의 후보는 `validSuggestion`을 통과해야만 표시되며(서버에서 문맥 필터와 함께 강제), 위반 시 무표시(`filtered`) 처리한다.
+모든 계층의 후보는 자동 전송 없이 빈 입력창 초안으로만 채워지며, `validSuggestion`을 통과해야만 표시된다(위반 시 `filtered` 처리).
 
 - 개행·제어 문자가 없는 단일 행 문장이며 앞뒤 공백이 없을 것.
-- 유니코드 코드 포인트 길이: CJK는 2단위, 그 외는 1단위로 합계 12~192단위, 최대 160코드 포인트와 UTF-16 280단위를 적용한다. 순수 CJK는 6~96자, 그 외는 12~160자이며 프롬프트 권장은 각각 60자와 110자다.
-- 바깥 따옴표, 백틱, 슬래시 명령, CLI 플래그(`--...`, 유니코드 대시·따옴표·괄호 변형 포함), Unix/Windows 경로, 파이프·세미콜론, URL 및 도메인, 주요 셸·인프라 명령어 및 동명사·경동사·구동사 실행 지시, 고신뢰 시크릿 패턴을 포함하지 않을 것.
-- 9개 언어 단독 맞장구(`"네 계속해 주세요"`, `"Sounds good!"`, `"Continue"` 등)와 **9개 언어 고위험 행동 승인 어휘**(운영 배포·반영, 삭제·초기화, 강제 푸시, 결제·송금, 외부 고객 고지·문자·메일 발송, DB 마이그레이션·드롭)를 모두 차단하며, 재시작·병합·롤백도 탐지한다. 위험 문맥에서도 단일 읽기 요청(R)은 허용하며 일반 승인과 지시 참조(G)는 차단한다. 마지막 두 블록(코드 펜스 포함)에 위험이 없으면 권한·운영 대상이 없는 구체적인 개발 지시(S)와 로컬 추출(V)을 허용한다. 한국어 추출은 근거, 읽기·의견 수집, 목표 상태 절을 순서대로 각각 하나까지 보존한다. [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md)를 참고한다.
+- 유니코드 코드 포인트 가중 길이: CJK는 2단위, 그 외는 1단위로 합계 `6~192`단위, 최대 `160`코드 포인트와 UTF-16 `280`단위를 적용한다. 순수 CJK는 `3~96`자, 그 외는 `6~160`자이며 프롬프트 권장은 각각 `60`자와 `110`자다(`네`, `응`, `ㅇㅇ`, `ok`, `yes` 같은 `6`단위 미만의 단독 1단어 맞장구는 제외).
+- 문장 전체를 감싸는 바깥 따옴표나 단일 코드 스팬, 삼중 백틱·틸드 코드 펜스(`` ``` ``, `~~~`), 고신뢰 시크릿 패턴(`sensitive`: 개인키, API 토큰, 자격증명 포함 URL, 비밀 키 할당문), 시스템 파괴형 원시 셸 페이로드(`catastrophicCommand`: `rm -rf /`·`~`, `--no-preserve-root`, `mkfs`, `dd ... of=/dev/...`, `format <drive>:`, 포크 폭탄, `curl/wget | sh`)를 차단한다.
+- 일상적인 엔지니어링 후속 지시(특정 설정 줄·파일 삭제, 커밋·푸시, 재시작, 테스트·명령 실행, 경로·플래그·URL·인라인 백틱 코드 언급, 사용자의 반말·구어체를 미러링한 간결한 실행 지시)는 정상 초안으로 허용한다. `clientVersion < 2` 구버전 구독자에게만 기존 보수적 와이어 규격(`legacyValidSuggestion`)을 벗어나는 제안을 `skipped(filtered)`로 다운그레이드한다. [CIR-006](cir/CIR-006-codex-level-draft-autocomplete-windows-bridge-and-history-focus.md)을 참고한다.
 
 ### 5.3 Paseo 9개 언어 지원과 결정론적 제안 언어 정책
 
@@ -275,9 +275,9 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 | 경로 | 기산점 | 확정 표시 마감 (초과 시 폐기 및 타임아웃 집계) |
 | --- | --- | --- |
 | Tier 1 (`extract-only` 로컬 추출, `ko`/`en`) | `agent.turn.after` 수신 시각 (기존 탭 최초 평가 시 구독 시작 시각) | `300 ms` |
-| Tier 2 (`in-session-bridge`: Codex, OpenCode v2) | `agent.turn.after` 수신 시각 (탭 복귀 `onSwitch` 추론 시 포커스 시각) | `5,500 ms` |
-| Tier 3 (`isolated-helper`: Claude Code, 기본 Codex) | `agent.turn.after` 수신 시각 (탭 복귀 `onSwitch` 추론 시 포커스 시각) | `6,500 ms` |
-| 수동 요청 (`request` 액션 / `suggestion.request` RPC) | RPC 수신 시각 | `8,000 ms` |
+| Tier 2 (`in-session-bridge`: Codex, OpenCode v2) | `agent.turn.after` 수신 시각 (탭 복귀·기존 탭 `onSwitch` 추론 시 포커스 시각) | `6,500 ms` |
+| Tier 3 (`isolated-helper`: Claude Code, 기본 Codex) | `agent.turn.after` 수신 시각 (탭 복귀·기존 탭 `onSwitch` 추론 시 포커스 시각) | `12,000 ms` |
+| 수동 요청 (`request` 액션 / `suggestion.request` RPC) | RPC 수신 시각 | `12,000 ms` |
 
 ### 6.2 Step 1 실측 요약 및 반영 결과 (`2026-12-18`, Paseo `0.21.6`)
 
@@ -286,11 +286,11 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 | SDK 훅·라우트·리로드 패스스루 (`S1-0`, 리로드 스트림) | `config.get()`, `providers.snapshot()`(`launchWrap: true`), `agent.turn.after`(`outcome.kind === "completed"`), `queue.list()` 계약 확인. IPC 단절 20회 및 리로드 시 이진 스트림 무손실 일치, `socket.unref()`로 종료 지연 해소 | 공식 API 기반 라우트 해석기, `socket.unref()` 패스스루 브리지, 독립 Node 런타임 프로브 구현 |
 | Codex Tier 2 (`codex app-server` `thread/sample`) | 영속 스레드 `2,323 ms`, 프롬프트 캐시 적중 `99.6%`(`12,081 / 12,127` 토큰), 취소 `0 ms`, 원본 스레드 무변경(`ephemeral` 스레드는 미지원) | Tier 2 지원 대상에 포함(`ownedIds` 및 `sourceTurnId` 일치 검증, `auto` + `bridge: true` 기본 활성화 및 프로필별 토글 제공) |
 | OpenCode v2 Tier 2 (`opencode serve --port 0`) | `stdout` 동적 포트 추출 및 `OPENCODE_PASSWORD` Basic 인증으로 `POST /api/session/:id/generate` 성공, 기본 모델 지연 `18,211 ms` | Tier 2 지원 대상에 포함(`auto` + `bridge: true` 기본 활성화, 빠른 모델 프로필 또는 수동 요청 권장, 토큰·지연 절약 시 `extract-only` 전환 가능, 외부 서버 자동 제외) |
-| Claude Code Tier 2 (`--prompt-suggestions`) | `--safe-mode` 단일 스트림 턴 `result` 완료 후 12초간 제안 프레임 `0`건 미관측 | 미검증 파서 배제, Tier 2에서 제외하고 Tier 1 1차 추출 + Tier 3 격리 헬퍼(`4,186 ms` 플래그·종료 확인, `6,500 ms` 자동 마감으로 기본 활성화)로 지원 |
+| Claude Code Tier 2 (`--prompt-suggestions`) | `--safe-mode` 단일 스트림 턴 `result` 완료 후 12초간 제안 프레임 `0`건 미관측 | 미검증 파서 배제, Tier 2에서 제외하고 Tier 1 1차 추출 + Tier 3 격리 헬퍼(`4,186 ms` 플래그·종료 확인, `12,000 ms` 자동 마감으로 기본 활성화)로 지원 |
 | Antigravity Tier 2 (`agy acp` `session/fork`) | `session/fork` `9 ms`이나 생성 응답 `6,593 ms`, `agy conversations clean` 후에도 로컬 `brain/` 하위 로그 파일 잔존 | 사용자 데이터 폴더 직접 삭제 금지 원칙에 따라 Tier 1(`extract-only`) 전용 유지 |
 | Desktop 렌더러 키보드 및 DOM (`S1-0`) | `textarea[data-composer-input]`, `workspace-pane-*`, `workspace-tab-agent_*`, `#overlay-root` 확인, `Mod+Alt+Enter`/`Backspace`/`/` 미충돌 확인 | 공식 단축키 3종 등록, Desktop/Web 빈 입력창 네이티브 `placeholder` 기본 표시 및 기기별 `Tab` 전용 수락(`tab: true`, `Escape` 비개입, 잘림·모호 시 푸터 카드 폴백) 적용 |
 
-### 6.3 구현 및 공개 배포 검증 현황 (`v0.1.2`)
+### 6.3 구현 및 공개 배포 검증 현황 (`v0.1.3`)
 
-- **완료된 구현 및 자동화 검증:** `v0.1.0` 스캐폴딩, CI/OIDC Release 워크플로, Tier 1(`ko`/`en`), Tier 2(Codex 네이티브 턴 대조 및 `proto: 2` 브리지, OpenCode v2 브리지), Tier 3(Claude Code, 기본 Codex 격리 헬퍼 및 표준 절대 경로 지원), 인과 순번 포커스 확인 코디네이터 및 원장 회수기, Desktop/Web 네이티브 `placeholder` 인라인 표시와 `Tab` 전용 수락 레이어(Paseo `0.22.1` 셀렉터 호환 확인), 모바일·폴백 푸터 카드·설정·9개 언어 안전 필터·진단 및 UI 번역, 12개 스위트 자동화 테스트 통과 완료([CIR-001](cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-002](cir/CIR-002-suggestion-lifecycle.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md), [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md), [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md)).
-- **로컬 실사용 및 공개 배포 검증:** Paseo `0.22.1` 데몬 로컬 설치·리로드 및 실제 `codex app-server` `thread/sample` 라이브 샘플링 검증, 한국어·영어 스크린샷 준비, GitHub Release OIDC Trusted Publishing 검증 배포(`v0.1.1`~`v0.1.2`).
+- **완료된 구현 및 자동화 검증:** `v0.1.0` 스캐폴딩, CI/OIDC Release 워크플로, Tier 1(`ko`/`en`), Tier 2(Codex 네이티브 턴 대조, `proto: 2` 브리지 및 Windows `.cmd`·Microsoft Store `codex.exe` 지원, OpenCode v2 브리지), Tier 3(Claude Code, 기본 Codex 격리 헬퍼 `--json` 조기 회수 및 표준 절대 경로·Windows `.cmd` 지원), 인과 순번 포커스 확인·기존 완료 탭 포커스 1회 추론 코디네이터 및 원장 회수기, Desktop/Web 네이티브 `placeholder` 인라인 표시와 `Tab` 전용 수락 레이어(Paseo `0.22.3` 호환 확인), 모바일·폴백 푸터 카드·설정·Codex 수준 안전 필터·진단 및 UI 번역, 12개 스위트 자동화 테스트 통과 완료([CIR-001](cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-002](cir/CIR-002-suggestion-lifecycle.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md), [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md), [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md), [CIR-006](cir/CIR-006-codex-level-draft-autocomplete-windows-bridge-and-history-focus.md)).
+- **로컬 실사용 및 공개 배포 검증:** Paseo `0.22.3` 데몬 로컬 설치·리로드 및 실제 `codex app-server` `thread/sample`·`codex exec` 라이브 샘플링 검증, 한국어·영어 스크린샷 준비, GitHub Release OIDC Trusted Publishing 검증 배포(`v0.1.1`~`v0.1.3`).

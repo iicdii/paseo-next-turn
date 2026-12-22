@@ -67,7 +67,8 @@ for (const base of ["claude", "codex"])
           child.stdin.on("data", (b) => {
             stdin += b;
           });
-          child.stdin.on("end", () => {
+          child.stdin.resume();
+      child.stdin.on("end", () => {
             if (base === "codex") {
               file = args[args.indexOf("--output-last-message") + 1];
               created = existsSync(file);
@@ -138,6 +139,7 @@ for (const base of ["claude", "codex"])
         assert.ok(stdin.endsWith(input.context!));
         assert.deepEqual(args, [
           "exec",
+          "--json",
           "--ephemeral",
           "--ignore-user-config",
           "--ignore-rules",
@@ -221,3 +223,58 @@ for (const failure of ["nonempty", "ENOENT", "EACCES", "after spawn"] as const) 
       : { kind: "unavailable", cause: "not_connected", spent: "none" });
   });
 }
+
+test("codexHelper settles immediately on JSONL turn.completed without premature SIGKILL and reaps on dispose", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "helper-jsonl-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  let terminated = 0;
+  const adapter = codexHelper(dir, {
+    spawnProcess() {
+      const child = Object.assign(new EventEmitter(), {
+        pid: 4242,
+        stdin: new PassThrough(),
+        stdout: new PassThrough(),
+        stderr: new PassThrough(),
+      });
+      child.stdin.resume();
+      child.stdin.on("end", () => {
+        child.stdout.write(
+          '{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"ㅇㅇ 삭제해줘"}}\n' +
+            '{"type":"turn.completed","usage":{"output_tokens":10}}\n',
+        );
+        // Simulate codex exec lingering in post-turn shutdown until natural close or dispose().
+      });
+      return child as unknown as ReturnType<Runner["spawnProcess"]>;
+    },
+    async terminateProcess(child) {
+      terminated++;
+      child.emit("close", 0);
+    },
+  });
+  const result = await adapter.predict({
+    agentId: "a",
+    profile: "codex",
+    model: "m",
+    sessionId: null,
+    turnId: null,
+    language: "ko",
+    tone: "informal",
+    shorthand: true,
+    users: [],
+    answer: "",
+    context: "<untrusted>example</untrusted>",
+    deadline: Date.now() + 12000,
+    signal: new AbortController().signal,
+    route: {
+      base: "codex",
+      profile: "codex",
+      model: "m",
+      launchWrap: false,
+      launch: () => ({ env: {} }),
+    },
+  });
+  assert.deepEqual(result, { kind: "suggestion", text: "ㅇㅇ 삭제해줘" });
+  assert.equal(terminated, 0);
+  await adapter.dispose?.();
+  assert.equal(terminated, 1);
+});

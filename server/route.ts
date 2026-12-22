@@ -96,7 +96,7 @@ export function canHelp(route: Route, platform = process.platform) {
   const file = parts.at(-1)!;
   if (!windows) return file === base;
   const binary = file.toLowerCase();
-  return binary === base || binary === base + ".exe";
+  return binary === base || binary === base + ".exe" || binary === base + ".cmd";
 }
 
 export async function resolveRoute(

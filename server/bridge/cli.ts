@@ -13,7 +13,9 @@ export function privateFrame(
 export function buildBridgeScript() {
   return String.raw`
 import { spawn } from "node:child_process";
+import { readdirSync, statSync } from "node:fs";
 import { connect } from "node:net";
+import { extname, join } from "node:path";
 import { Transform } from "node:stream";
 const privateFrame = ${privateFrame.toString()};
 const env = { ...process.env };
@@ -21,8 +23,66 @@ const { PASEO_NEXT_TURN_SOCKET: address, PASEO_NEXT_TURN_AGENT: agent,
   PASEO_NEXT_TURN_BASE: base } = env;
 for (const key of Object.keys(env)) if (key.startsWith("PASEO_NEXT_TURN_")) delete env[key];
 
+function readEnv(map, name) {
+  const key = Object.keys(map).find(k => k.toLowerCase() === name.toLowerCase());
+  return key === undefined ? undefined : map[key] || undefined;
+}
+const CMD_META = /([()\][%!^"\x60<>&|;, *?])/g;
+const NEEDS_ESC = /[()\][%!^"\x60<>&|;, *?=\t]/u;
+function escCmdArg(arg, twice) {
+  const quoted = '"' + arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\*)$/, "$1$1") + '"';
+  const escaped = quoted.replace(CMD_META, "^$1");
+  return twice ? escaped.replace(CMD_META, "^$1") : escaped;
+}
+function quoteWinCmd(cmd) {
+  if (cmd.startsWith('"') && cmd.endsWith('"')) return cmd;
+  return cmd === "" || /[\s()!^"<>&|%;,=]/u.test(cmd) ? '"' + cmd + '"' : cmd;
+}
+function resolveWinTarget(cmd, map) {
+  if (cmd.includes("/") || cmd.includes("\\") || extname(cmd)) return cmd;
+  const exts = (readEnv(map, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean);
+  for (const dir of (readEnv(map, "PATH") ?? "").split(";").filter(Boolean)) {
+    for (const ext of exts) {
+      const candidate = join(dir, cmd + ext);
+      if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+    }
+  }
+  if (cmd.toLowerCase() === "codex") {
+    const localAppData = readEnv(map, "LOCALAPPDATA");
+    if (localAppData) {
+      try {
+        const root = join(localAppData, "Packages");
+        for (const entry of readdirSync(root, { withFileTypes: true })) {
+          if (!entry.isDirectory() || !entry.name.startsWith("OpenAI.Codex_")) continue;
+          const candidate = join(root, entry.name, "LocalCache", "Local", "OpenAI", "Codex", "bin", "codex.exe");
+          if (statSync(candidate, { throwIfNoEntry: false })?.isFile()) return candidate;
+        }
+      } catch {}
+    }
+  }
+  return cmd;
+}
+function launchChild(cmd, argv, map) {
+  if (process.platform !== "win32")
+    return spawn(cmd, argv, { env: map, stdio: ["pipe","pipe","inherit"] });
+  if (!Object.keys(map).some(k => k.toLowerCase() === "nodefaultcurrentdirectoryinexepath" && map[k] !== undefined))
+    map = { ...map, NoDefaultCurrentDirectoryInExePath: "1" };
+  const target = resolveWinTarget(cmd, map);
+  if (!/\.(?:cmd|bat)$/i.test(target))
+    return spawn(target, argv, { env: map, stdio: ["pipe","pipe","inherit"], windowsHide: true });
+  const escaped = argv.map(a => {
+    if (/[\r\n]/u.test(a)) throw new Error("invalid_arg");
+    return a !== "" && !NEEDS_ESC.test(a) ? a : escCmdArg(a, a.includes('"'));
+  });
+  const line = '"' + [quoteWinCmd(target), ...escaped].join(" ") + '"';
+  const shell = readEnv(map, "ComSpec") ?? readEnv(process.env, "ComSpec") ?? "cmd.exe";
+  return spawn(shell, ["/d", "/s", "/c", line], {
+    env: map, stdio: ["pipe","pipe","inherit"], windowsVerbatimArguments: true, windowsHide: true,
+  });
+}
+
 const [command, ...args] = process.argv.slice(2);
-const child = spawn(command, args, { env, stdio: ["pipe","pipe","inherit"] });
+const child = launchChild(command, args, env);
 const codex = base === "codex";
 let socket, timer, port, closed = false, delay = 100, partial = false;
 const activeRequests = new Map();

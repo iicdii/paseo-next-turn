@@ -23,7 +23,7 @@ Next Turn is designed to avoid wasting your tokens.
 - **Free extraction first, AI only when needed:** automatic suggestions are on by default for supported providers. After each reply, Next Turn tries free local sentence extraction first, then reuses the open chat or sends a one-time request only if no clear sentence was found. To save tokens, switch any provider to "Free sentence extraction only" or turn individual switches off in Settings.
 - **Keeps your current model and protects your live chat:** uses no separate API keys or external servers, following the provider and model from your active chat. If a setup is unclear, it falls back to free extraction instead of switching to another provider or model, and plugin reloads never interrupt a running conversation.
 - **Leaves chat history clean:** suggestions stay in memory only while visible and are never saved to chat timelines or session files. One-time requests run with built-in tools, MCP servers, user and project hooks, and session history disabled (organization CLI policies still apply, and launch overrides from other plugins are not used).
-- **Runs only on the chat you are looking at:** AI suggestions run only for the single focused chat with an empty input and no queued messages. If a reply finishes while you are on another tab, "Suggest when I return to a chat" (on by default) creates one suggestion when you focus that tab again, without spending tokens on unviewed tabs. Repeated timeouts pause automatic calls temporarily, and recent skip records never include conversation text or environment variables.
+- **Runs only on the chat you are looking at:** AI suggestions run only for the single focused chat with an empty input and no queued messages. If a reply finishes while you are on another tab, or when you focus an already-completed chat tab, "Suggest when I return to a chat" (on by default) creates one suggestion without spending tokens on unviewed tabs. Repeated timeouts pause automatic calls temporarily, and recent skip records never include conversation text or environment variables.
 
 ## How Suggestions Are Generated
 
@@ -33,7 +33,7 @@ Next Turn is designed to avoid wasting your tokens.
 | **2. Open chat** | Codex, local OpenCode (on by default, toggleable per provider) | Reuses the live conversation and its prompt cache to suggest a follow-up quickly. Skipped automatically when OpenCode connects to an external server. |
 | **3. Separate request** | Claude Code, default Codex (on by default, toggleable per provider) | When the open chat cannot be reused, sends a tool-free one-time request with a recent excerpt (up to 4,000 characters). Skipped automatically if API keys, passwords, or other secrets are detected. |
 
-Every suggestion is checked for length and safety before it appears. Sentences that approve high-risk actions (deploying, deleting, force-pushing, paying, or sending external messages) or run shell commands are filtered out.
+Every suggestion is checked for length and safety before it appears. Because Next Turn never auto-sends, everyday engineering follow-ups (deleting config lines, running tests or commands, committing, pushing, or restarting) are suggested naturally in your own tone, while leaked secrets (API keys, passwords, private keys, or tokens) and catastrophic destructive shell payloads (`rm -rf /`, disk format, or remote pipe-to-shell scripts) are blocked.
 
 ## Keys and Controls
 
