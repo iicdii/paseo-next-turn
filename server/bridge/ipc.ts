@@ -135,9 +135,14 @@ export async function canWrapCommand(
         .map((dir) => joinPath(dir, command));
   const extensions = ext
     ? [""]
-    : (readEnv(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD")
-        .split(";")
-        .filter(Boolean);
+    : [
+        ...new Set(
+          (readEnv(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD")
+            .split(";")
+            .filter(Boolean)
+            .flatMap((e) => [e, e.toLowerCase()]),
+        ),
+      ];
   const isFile = (file: string) =>
     stat(file).then(
       (s) => s.isFile(),
