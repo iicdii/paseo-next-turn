@@ -8,7 +8,7 @@ Press `Tab` in an empty focused message box on Desktop and Web, press `Mod+Alt+E
 
 Next Turn follows the provider and model from your current Paseo chat, running automatic suggestions on supported providers by default while letting you switch any provider to free sentence extraction only in Settings to save tokens.
 
-- **1. Free extraction (first pass on all providers and zero-token mode):** checks the final paragraph of the reply and turns a clear single-step offer in English or Korean into a draft at zero token cost, preserving Korean polite or casual speech. Either-or questions, open-ended questions, plain status updates, and other languages produce no free extraction.
+- **1. Free extraction (first pass on all providers and zero-token mode):** checks the final paragraph of the reply and turns a clear single-step offer in English, Korean, Japanese, or Simplified Chinese into a draft at zero token cost, preserving Korean and Japanese polite or casual speech. Either-or questions, open-ended questions, plain status updates, and other languages produce no free extraction.
 - **2. Open chat (Codex and local OpenCode, on by default):** reuses the live conversation and its prompt cache to suggest a follow-up quickly without interrupting the session. External-server OpenCode setups, Claude Code, and Antigravity do not use this mode, and Antigravity stays on free extraction only.
 - **3. Separate request (Claude Code and default Codex, on by default):** sends one stateless request over a recent excerpt (up to 4,000 characters) only when free extraction found nothing and the open chat cannot be reused. Built-in tools, MCP servers, user and project hooks, notifications, and session history files are turned off.
 
@@ -17,7 +17,7 @@ Visible chats show free extraction suggestions, while AI suggestions run only on
 ## Languages
 
 - The plugin UI and manifest support all nine Paseo app languages: English (`en`), Korean (`ko`), Japanese (`ja`), Simplified Chinese (`zh-CN`), Spanish (`es`), French (`fr`), Brazilian Portuguese (`pt-BR`), Russian (`ru`), and Arabic (`ar`).
-- Free sentence extraction supports English (`en`) and Korean (`ko`). AI suggestions default to `auto`, matching your pinned language in Settings, your latest message, or the reply language without a second translation call.
+- Free sentence extraction supports English (`en`), Korean (`ko`), Japanese (`ja`), and Simplified Chinese (`zh-CN`). AI suggestions default to `auto`, matching your pinned language in Settings, your latest message, or the reply language without a second translation call.
 
 ## Data and privacy
 

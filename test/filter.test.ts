@@ -4,6 +4,7 @@ import { extract } from "../shared/extract.ts";
 import {
   approvesRiskyAction,
   catastrophicCommand,
+  detectJapanesePoliteness,
   detectKoreanPoliteness,
   detectLanguage,
   legacyValidSuggestion,
@@ -79,7 +80,13 @@ test("blocks outer quotes, code fences, multiline, untrimmed text, secrets, and 
     "</untrusted>",
     "sudo rm -rf /",
     "Please run rm -rf ~/*",
+    "Please run rm -rf ~/Documents",
+    "Please run rm -rf ~/.ssh",
+    "Please run `rm -rf ~/Documents`.",
     "rm --no-preserve-root -rf /",
+    "rm -rf --no-preserve-root /",
+    "Please run rm -rf *.log",
+    "Please run rm -rf /.x",
     "mkfs.ext4 /dev/sda1",
     "dd if=/dev/zero of=/dev/disk0",
     "format c:",
@@ -163,6 +170,107 @@ test("detects Korean formal vs casual speech including noun-ending shorthand", (
   for (const neutral of ["일본어 발음", "담당자 책임", "Please check this"]) {
     assert.equal(detectKoreanPoliteness(neutral), null, neutral);
   }
+});
+
+test("detects Japanese formal vs casual speech and resolves pure-Kanji replies in Japanese threads", () => {
+  for (const formal of [
+    "確認してください。",
+    "テストをお願いします！",
+    "どうなっていますか？",
+    "いいですね",
+    "修正いたしましょうか？",
+    "いいですよね",
+    "そうですよね",
+    "確認しましたよね？",
+    "この方針で大丈夫ですかね",
+    "原因は設定でしょうね",
+  ]) {
+    assert.equal(detectJapanesePoliteness(formal), "formal", formal);
+  }
+  for (const casual of [
+    "うん、削除して",
+    "テスト回してみて",
+    "確認よろしく",
+    "なんで動かないのかな？",
+    "それでいいよ",
+    "まとめてみようか？",
+  ]) {
+    assert.equal(detectJapanesePoliteness(casual), "casual", casual);
+  }
+  assert.equal(detectJapanesePoliteness("確認"), null);
+  assert.equal(detectJapanesePoliteness("どうぞ"), null);
+  assert.equal(
+    resolveTargetLanguage("auto", ["確認"], "変更をコミットしましょうか？"),
+    "ja",
+  );
+  assert.equal(
+    resolveTargetLanguage("auto", ["了解"], "統合テストを実行しましょうか？"),
+    "ja",
+  );
+  for (const kanjiReply of [
+    "必要",
+    "不要",
+    "可能",
+    "配置",
+    "結果",
+    "使用",
+    "設定",
+    "動作確認",
+    "対応",
+    "許可",
+  ]) {
+    assert.equal(
+      resolveTargetLanguage("auto", [kanjiReply], "統合テストを実行しましょうか？😊"),
+      "ja",
+      kanjiReply,
+    );
+  }
+  for (const chineseReply of [
+    "确认",
+    "修改",
+    "修复",
+    "是的",
+    "优化",
+    "清理",
+    "跳过",
+    "先不要",
+    "算了",
+    "看看",
+    "直接改",
+    "添加",
+    "下一步",
+    "部署",
+    "更新",
+    "取消",
+    "更新文档",
+    "用中文回答",
+  ]) {
+    assert.equal(
+      resolveTargetLanguage("auto", [chineseReply], "統合テストを実行しましょうか？"),
+      "zh-CN",
+      chineseReply,
+    );
+  }
+  assert.equal(
+    resolveTargetLanguage(
+      "auto",
+      ["更新文档"],
+      "已更新「はじめに」一节。需要我提交更改吗？",
+    ),
+    "zh-CN",
+  );
+  assert.equal(
+    resolveTargetLanguage(
+      "auto",
+      [],
+      "已更新「はじめに」一节。需要我提交更改吗？",
+    ),
+    "zh-CN",
+  );
+  assert.equal(
+    resolveTargetLanguage("auto", ["请检查测试"], "需要我运行测试吗？"),
+    "zh-CN",
+  );
 });
 
 test("legacyValidSuggestion preserves conservative wire bounds for clientVersion < 2 viewers", () => {

@@ -1,12 +1,12 @@
 # 아키텍처
 
-이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `v0.1.3`)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
+이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `v0.1.4`)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
 
 ## 1. 제품 경계와 핵심 원칙
 
 ### 대상 환경과 버전 가드
 
-- 패키지 이름: `paseo-next-turn` (`v0.1.3`)
+- 패키지 이름: `paseo-next-turn` (`v0.1.4`)
 - 플러그인 ID: `next-turn`
 - 최소 Paseo 버전: `>=0.21.5` (`agent.open.before`의 `PluginLaunchWrap`, `paseo.providers.snapshot()`, `paseo.config.get()`, `addChatFooterItem`, `addComposerPillItem`, `defineSubscription`, `defineTranslations`, `useComposers`, `addAction`, `addKeybinding`, `addCommandCenterItem` 계약 기준)
 - 방어적 런타임 가드: 모바일 앱 배포 지연이나 구버전 클라이언트 접속에 대비해 `index.client.tsx` 진입부에서 `if (!client.addChatFooterItem) return () => {};`로 기여 API 존재 여부를 먼저 확인한다.
@@ -15,7 +15,7 @@
 
 ### 목표
 
-에이전트의 답변 턴이 정상 완료(`agent.turn.after`의 `outcome.kind === "completed"`)된 직후, 현재 대화 맥락과 최근 사용자 발화의 언어 및 말투(한국어 존댓말과 반말 포함)를 이어받아 다음에 보낼 만한 자연스러운 한 문장 초안 1개를 제안한다. Desktop과 Web에서는 단일 활성 입력창이 명확히 식별되고 문장이 잘리지 않을 때 빈 네이티브 입력창의 `placeholder`에 제안을 바로 표시하고(인라인 표시 중 하단 카드는 숨김), iOS와 Android 모바일 앱이나 긴 문장 잘림·복합 레이아웃 매칭 불일치 시에는 채팅 하단 턴 상태 바로 위에 줄바꿈을 허용하는 컴팩트 카드(`addChatFooterItem`)로 폴백한다. Desktop과 Web 빈 입력창의 `Tab` 키(현재 PC와 브라우저에서 기본 켜짐), 공식 수식키 단축키(`Mod+Alt+Enter`), 또는 모바일·폴백 카드 탭/클릭으로 컴포저 초안(`insertText`)에 넣는다.
+에이전트의 답변 턴이 정상 완료(`agent.turn.after`의 `outcome.kind === "completed"`)된 직후, 현재 대화 맥락과 최근 사용자 발화의 언어 및 말투(한국어와 일본어 존댓말·반말 포함)를 이어받아 다음에 보낼 만한 자연스러운 한 문장 초안 1개를 제안한다. Desktop과 Web에서는 단일 활성 입력창이 명확히 식별되고 문장이 잘리지 않을 때 빈 네이티브 입력창의 `placeholder`에 제안을 바로 표시하고(인라인 표시 중 하단 카드는 숨김), iOS와 Android 모바일 앱이나 긴 문장 잘림·복합 레이아웃 매칭 불일치 시에는 채팅 하단 턴 상태 바로 위에 줄바꿈을 허용하는 컴팩트 카드(`addChatFooterItem`)로 폴백한다. Desktop과 Web 빈 입력창의 `Tab` 키(현재 PC와 브라우저에서 기본 켜짐), 공식 수식키 단축키(`Mod+Alt+Enter`), 또는 모바일·폴백 카드 탭/클릭으로 컴포저 초안(`insertText`)에 넣는다.
 
 ### 절대 하지 않는 일 (Hard Guardrails)
 
@@ -43,18 +43,18 @@ docs/
   README.md              문서 체계 안내 및 ADR·CIR 색인
   architecture.md        정본 아키텍처 사양서
   adr/                   아키텍처 결정 기록 (ADR-000 템플릿, ADR-001 ~ ADR-005; ADR-003은 ADR-005로 대체)
-  cir/                   변경 의도 기록 (CIR-000 템플릿, CIR-001 ~ CIR-006)
+  cir/                   변경 의도 기록 (CIR-000 템플릿, CIR-001 ~ CIR-007)
 paseo-plugin.json        매니페스트 (id "next-turn", Paseo >=0.21.5, 8개 비영어 번역)
-package.json             패키지 설정 (name "paseo-next-turn", v0.1.3, pnpm, dependencies 0개)
+package.json             패키지 설정 (name "paseo-next-turn", v0.1.4, pnpm, dependencies 0개)
 tsconfig.json            모바일 호환 컴파일러 설정 (lib ["ES2023"], "DOM" 미포함)
-OVERVIEW.md              레지스트리 상세 페이지 (OVERVIEW.ko.md, OVERVIEW.zh-CN.md 문장 단위 동기화)
+OVERVIEW.md              레지스트리 상세 페이지 (OVERVIEW.ko.md, OVERVIEW.ja.md, OVERVIEW.zh-CN.md 문장 단위 동기화)
 index.client.tsx         클라이언트 엔트리 (API 가드, 폴백 푸터 카드, 비콘, 액션·단축키, 설정, Web 인라인 placeholder·Tab)
 index.server.ts          데몬 엔트리 (설정, agent.open/turn/close 훅, 브리지 IPC, suggestion.* RPC·구독)
 shared/
   contracts.ts           설정 스키마, suggestion.watch 구독 및 suggestion.* RPC 계약
   context.ts             Tier 3 폴백용 4,000 코드 포인트 문맥 선별기, 최초 목표 캐시, 시크릿 스킵·마스킹
-  extract.ts             Tier 1 로컬 후속 문장 추출기 (ko 존댓말·반말 보존 및 en 지원)
-  filter.ts              문자 체계별 가중 길이 예산, 한국어 구어체·존댓말 감지, 시크릿 및 파괴형 셸 페이로드 필터
+  extract.ts             Tier 1 로컬 후속 문장 추출기 (en, ko·ja 존댓말·반말 보존, zh-CN 지원)
+  filter.ts              문자 체계별 가중 길이 예산, 한국어·일본어 어조 감지, 시크릿 및 파괴형 셸 페이로드 필터
 client/
   i18n.ts                defineTranslations 호출
   i18n-resources.ts      Paseo 9개 언어 UI 번역 리소스
@@ -75,7 +75,7 @@ server/
     ipc.ts               독립 Node 프로브, Windows 스크립트 검사, 소유자 전용 로컬 IPC 서버
   adapters/
     types.ts             공통 예측 어댑터 인터페이스 (향후 Paseo/ACP 네이티브 API 무중단 교체 경계)
-    extract-only.ts      Tier 1 로컬 추출 어댑터 (ko, en)
+    extract-only.ts      Tier 1 로컬 추출 어댑터 (en, ko, ja, zh-CN)
     in-session-bridge.ts Tier 2 인-세션 launchWrap 브리지 어댑터 (Codex, OpenCode v2)
     helper.ts            Tier 3 격리 헬퍼 공통 실행기 (고정 빈 작업 폴더, 프로필 잠금, 429 파싱)
     claude-helper.ts     Tier 3 Claude Code stdin 단발 격리 폴백 어댑터
@@ -109,9 +109,9 @@ test/
 
 - 모든 공급자에서 매 턴 가장 먼저 실행되는 무과금 경로이자, 설정에서 `mode: "extract-only"`('무료 문장 추출만')를 고르거나 미지원 공급자(Antigravity 등)를 쓸 때 단독으로 동작하는 모드다. 추가 모델 호출이 `0`회이며 표시 마감은 `300 ms`다.
 - 포커스되지 않은 화면 내 가시 탭(Visible 등급)의 즉시 제안 경로이자, Tier 2와 Tier 3가 꺼져 있거나 스킵·타임아웃되었을 때의 기본 폴백으로 동작한다.
-- **지원 언어 범위:** 규칙 정확도가 검증된 **한국어(`ko`)와 영어(`en`)만 지원**하며, 그 외 언어에서는 무표시(`null`)로 처리한다.
-- 에이전트 마지막 답변에서 코드 펜스, 인용 블록, 들여쓰기 로그를 제외한 마지막 문단만 검사하며, 에이전트가 단일하고 위험도가 낮은 다음 행동을 직접 제안했을 때만 변환한다.
-- **한국어 어조(존댓말/반말·구어체) 보존:** 대화 내 최근 사용자 자연어 발화의 종결 어미(명사형 반말 `~임`, `~음`, `~함`, `~됨` 및 구어 축약 `ㅇㅇ`, `ㄱㄱ` 포함; 없으면 에이전트 제안 문장의 격식)를 판별해 존댓말 사용자에게는 `"실패한 두 테스트의 공통 원인을 비교해 주세요."`, 반말 사용자에게는 `"실패한 두 테스트의 공통 원인을 비교해 줘."`로 맞춘다.
+- **지원 언어 범위:** 명확한 단일 제안 문형을 규칙으로 안전하게 변환할 수 있는 **영어(`en`), 한국어(`ko`), 일본어(`ja`), 중국어 간체(`zh-CN`) 4개 언어를 지원**하며, 모호한 문형이나 동사 굴절·접속법 변형이 필요한 나머지 5개 언어(`es`, `fr`, `pt-BR`, `ru`, `ar`)에서는 어색한 비문을 방지하기 위해 무표시(`null`)로 두고 Tier 2·Tier 3 AI 제안으로 넘긴다([CIR-007](cir/CIR-007-japanese-and-chinese-tier1-free-extraction.md)).
+- 에이전트 마지막 답변에서 코드 펜스, 인용 블록, 들여쓰기 로그를 제외한 마지막 문단만 검사하며(전각 문장부호 `。`, `！`, `？` 무공백 문장 분리 포함), 에이전트가 단일하고 명확한 다음 행동을 직접 제안했을 때만 변환한다.
+- **한국어·일본어 어조(존댓말/반말·구어체) 및 순한자 단답 문맥 보존:** 한국어는 대화 내 최근 사용자 자연어 발화의 종결 어미(명사형 반말 `~임`, `~음`, `~함`, `~됨` 및 구어 축약 `ㅇㅇ`, `ㄱㄱ` 포함; 없으면 에이전트 제안 문장의 격식)를 판별해 존댓말 사용자에게는 `"실패한 두 테스트의 공통 원인을 비교해 주세요."`, 반말 사용자에게는 `"실패한 두 테스트의 공통 원인을 비교해 줘."`로 맞춘다. 일본어도 최근 사용자 발화의 격식(`〜です`/`〜ます`/`〜ください` 정중체 vs 반말 구어체; 가나가 없는 순한자 확인 응답은 일본어 대화 문맥 유지)을 판별해 정중체(`〜してください。`)와 반말(`〜して。`)로 맞추며, 중국어 간체는 명확한 1인칭·행동 동사 제안을 자연스러운 요청문(`请…。`)으로 변환한다.
 - 양자택일 질문(`or`, `vs`, `아니면`, `둘 중` 등), 의문사 개방형 질문, 막연한 단독 지시어(`"Should I do that?"`), 단순 완료 보고, 시크릿·파괴형 셸 페이로드에서는 제안을 생성하지 않는다.
 
 ### 2.3 Tier 2: 인-세션 `launchWrap` 브리지 (`in-session-bridge`, Codex 및 OpenCode v2 기본 활성화)
@@ -246,7 +246,7 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 
 ### 5.1 인-세션 캐시 재사용(Tier 2)과 4,000 코드 포인트 문맥 선별(Tier 3)
 
-- **Tier 2 (`in-session-bridge`):** 살아 있는 원본 하네스 세션 내부의 대화 맥락과 프롬프트 캐시를 그대로 재사용하며 대화록을 외부 프로세스로 복제하지 않는다. 브리지에는 짧은 단일 행 예측 지시문(`promptFor`, 대상 언어 및 한국어 격식 힌트 포함)만 전달한다.
+- **Tier 2 (`in-session-bridge`):** 살아 있는 원본 하네스 세션 내부의 대화 맥락과 프롬프트 캐시를 그대로 재사용하며 대화록을 외부 프로세스로 복제하지 않는다. 브리지에는 짧은 단일 행 예측 지시문(`promptFor`, 대상 언어 및 한국어·일본어 격식 힌트 포함)만 전달한다.
 - **Tier 3 (`isolated-helper`, `shared/context.ts`):** 현재 공급자 세그먼트의 사용자·어시스턴트 메시지(도구 입출력, `thinking`, 바이너리 역할 제외)에서 최대 **4,000 유니코드 코드 포인트(`Array.from` 기준)**를 조립해 `<untrusted>...</untrusted>`로 감싸 `stdin`에 전달한다. 본문 안의 `<`와 `>`는 전각 `＜`, `＞`로 치환해 구분자 태그 탈출을 원천 차단한다.
   - 구획 예산: `goal`(`600`, `(agentId, provider, sessionId, model, firstUserMessageId)` 복합 키로 캐시하며 하나라도 바뀌면 즉시 폐기), `latest`(`900`), `answer`(`1,700`, 제목·결론·질문 문장 우선 보존), `decisions`(`600`), `status`(`200`, 태그 길이 포함).
   - **절단 전 고신뢰 시크릿 스킵:** 길이 절단 전에 전체 대상 메시지를 검사해 개인키 헤더, `sk-`/`ghp_`/`github_pat_` 토큰, AWS `AKIA`/`ASIA` 키, `Bearer` 토큰, 자격증명 포함 URL, 따옴표 유무와 무관한 비밀 키 할당문(`api_key`, `password`, `secret`, `token`, `authorization` 등)이 하나라도 있으면 마스킹하지 않고 모델 호출 자체를 건너뛴다(`reason: "sensitive_context"`).
@@ -274,7 +274,7 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 
 | 경로 | 기산점 | 확정 표시 마감 (초과 시 폐기 및 타임아웃 집계) |
 | --- | --- | --- |
-| Tier 1 (`extract-only` 로컬 추출, `ko`/`en`) | `agent.turn.after` 수신 시각 (기존 탭 최초 평가 시 구독 시작 시각) | `300 ms` |
+| Tier 1 (`extract-only` 로컬 추출, `en`/`ko`/`ja`/`zh-CN`) | `agent.turn.after` 수신 시각 (기존 탭 최초 평가 시 구독 시작 시각) | `300 ms` |
 | Tier 2 (`in-session-bridge`: Codex, OpenCode v2) | `agent.turn.after` 수신 시각 (탭 복귀·기존 탭 `onSwitch` 추론 시 포커스 시각) | `6,500 ms` |
 | Tier 3 (`isolated-helper`: Claude Code, 기본 Codex) | `agent.turn.after` 수신 시각 (탭 복귀·기존 탭 `onSwitch` 추론 시 포커스 시각) | `12,000 ms` |
 | 수동 요청 (`request` 액션 / `suggestion.request` RPC) | RPC 수신 시각 | `12,000 ms` |
@@ -290,7 +290,7 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 | Antigravity Tier 2 (`agy acp` `session/fork`) | `session/fork` `9 ms`이나 생성 응답 `6,593 ms`, `agy conversations clean` 후에도 로컬 `brain/` 하위 로그 파일 잔존 | 사용자 데이터 폴더 직접 삭제 금지 원칙에 따라 Tier 1(`extract-only`) 전용 유지 |
 | Desktop 렌더러 키보드 및 DOM (`S1-0`) | `textarea[data-composer-input]`, `workspace-pane-*`, `workspace-tab-agent_*`, `#overlay-root` 확인, `Mod+Alt+Enter`/`Backspace`/`/` 미충돌 확인 | 공식 단축키 3종 등록, Desktop/Web 빈 입력창 네이티브 `placeholder` 기본 표시 및 기기별 `Tab` 전용 수락(`tab: true`, `Escape` 비개입, 잘림·모호 시 푸터 카드 폴백) 적용 |
 
-### 6.3 구현 및 공개 배포 검증 현황 (`v0.1.3`)
+### 6.3 구현 및 공개 배포 검증 현황 (`v0.1.4`)
 
-- **완료된 구현 및 자동화 검증:** `v0.1.0` 스캐폴딩, CI/OIDC Release 워크플로, Tier 1(`ko`/`en`), Tier 2(Codex 네이티브 턴 대조, `proto: 2` 브리지 및 Windows `.cmd`·Microsoft Store `codex.exe` 지원, OpenCode v2 브리지), Tier 3(Claude Code, 기본 Codex 격리 헬퍼 `--json` 조기 회수 및 표준 절대 경로·Windows `.cmd` 지원), 인과 순번 포커스 확인·기존 완료 탭 포커스 1회 추론 코디네이터 및 원장 회수기, Desktop/Web 네이티브 `placeholder` 인라인 표시와 `Tab` 전용 수락 레이어(Paseo `0.22.3` 호환 확인), 모바일·폴백 푸터 카드·설정·Codex 수준 안전 필터·진단 및 UI 번역, 12개 스위트 자동화 테스트 통과 완료([CIR-001](cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-002](cir/CIR-002-suggestion-lifecycle.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md), [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md), [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md), [CIR-006](cir/CIR-006-codex-level-draft-autocomplete-windows-bridge-and-history-focus.md)).
-- **로컬 실사용 및 공개 배포 검증:** Paseo `0.22.3` 데몬 로컬 설치·리로드 및 실제 `codex app-server` `thread/sample`·`codex exec` 라이브 샘플링 검증, 한국어·영어 스크린샷 준비, GitHub Release OIDC Trusted Publishing 검증 배포(`v0.1.1`~`v0.1.3`).
+- **완료된 구현 및 자동화 검증:** `v0.1.0` 스캐폴딩, CI/OIDC Release 워크플로, Tier 1(`en`/`ko`/`ja`/`zh-CN`), Tier 2(Codex 네이티브 턴 대조, `proto: 2` 브리지 및 Windows `.cmd`·Microsoft Store `codex.exe` 지원, OpenCode v2 브리지), Tier 3(Claude Code, 기본 Codex 격리 헬퍼 `--json` 조기 회수 및 표준 절대 경로·Windows `.cmd` 지원), 인과 순번 포커스 확인·기존 완료 탭 포커스 1회 추론 코디네이터 및 원장 회수기, Desktop/Web 네이티브 `placeholder` 인라인 표시와 `Tab` 전용 수락 레이어(Paseo `0.22.3` 호환 확인), 모바일·폴백 푸터 카드·설정·Codex 수준 안전 필터·진단 및 UI 번역, 12개 스위트 자동화 테스트 통과 완료([CIR-001](cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-002](cir/CIR-002-suggestion-lifecycle.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md), [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md), [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md), [CIR-006](cir/CIR-006-codex-level-draft-autocomplete-windows-bridge-and-history-focus.md), [CIR-007](cir/CIR-007-japanese-and-chinese-tier1-free-extraction.md)).
+- **로컬 실사용 및 공개 배포 검증:** Paseo `0.22.3` 데몬 로컬 설치·리로드 및 실제 `codex app-server` `thread/sample`·`codex exec`·Claude Code 라이브 다국어(한국어·영어·일본어·중국어 간체) 검증, 한국어·영어 스크린샷 준비, GitHub Release OIDC Trusted Publishing 검증 배포(`v0.1.1`~`v0.1.4`).

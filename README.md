@@ -29,7 +29,7 @@ Next Turn is designed to avoid wasting your tokens.
 
 | Stage | Supported Providers | How It Works |
 | --- | --- | --- |
-| **1. Free extraction** | First pass on every provider (sole mode for Antigravity and zero-token mode) | Pulls a clear next-step offer from the final paragraph of the reply with zero extra model calls (`en` and `ko`, preserving Korean polite or casual speech). |
+| **1. Free extraction** | First pass on every provider (sole mode for Antigravity and zero-token mode) | Pulls a clear next-step offer from the final paragraph of the reply with zero extra model calls (`en`, `ko`, `ja`, and `zh-CN`, preserving Korean and Japanese polite or casual speech). |
 | **2. Open chat** | Codex, local OpenCode (on by default, toggleable per provider) | Reuses the live conversation and its prompt cache to suggest a follow-up quickly. Skipped automatically when OpenCode connects to an external server. |
 | **3. Separate request** | Claude Code, default Codex (on by default, toggleable per provider) | When the open chat cannot be reused, sends a tool-free one-time request with a recent excerpt (up to 4,000 characters). Skipped automatically if API keys, passwords, or other secrets are detected. |
 
@@ -53,12 +53,12 @@ The plugin UI and settings support all 9 Paseo app languages:
 
 `en` · `ko` · `ja` · `zh-CN` · `es` · `fr` · `pt-BR` · `ru` · `ar`
 
-- Free sentence extraction supports English (`en`) and Korean (`ko`).
+- Free sentence extraction supports English (`en`), Korean (`ko`), Japanese (`ja`), and Simplified Chinese (`zh-CN`).
 - AI suggestions automatically match the language and tone of the current conversation, or can be pinned to a specific language in Settings.
 
 ## Documentation
 
-- Plugin overview: [OVERVIEW.md](OVERVIEW.md) · [OVERVIEW.ko.md](OVERVIEW.ko.md) · [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)
+- Plugin overview: [OVERVIEW.md](OVERVIEW.md) · [OVERVIEW.ko.md](OVERVIEW.ko.md) · [OVERVIEW.ja.md](OVERVIEW.ja.md) · [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)
 - Architecture specification: [docs/architecture.md](docs/architecture.md)
 - Design decisions & change records (ADRs & CIRs): [docs/README.md](docs/README.md)
 - Contributor & agent rules: [AGENTS.md](AGENTS.md)

@@ -6,7 +6,7 @@
 
 - 날짜: 2026-12-18
 - 정한 사람: 유지보수자
-- 관련: [ADR-001](ADR-001-three-tier-harness-prediction-adapters.md), [ADR-002](ADR-002-ephemeral-subscription-and-interest-dedup.md), [ADR-003](ADR-003-chat-footer-primary-and-isolated-web-tab-layer.md), [CIR-001](../cir/CIR-001-initial-implementation-and-spike-findings.md), [아키텍처 사양서](../architecture.md)
+- 관련: [ADR-001](ADR-001-three-tier-harness-prediction-adapters.md), [ADR-002](ADR-002-ephemeral-subscription-and-interest-dedup.md), [ADR-003](ADR-003-chat-footer-primary-and-isolated-web-tab-layer.md), [CIR-001](../cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-007](../cir/CIR-007-japanese-and-chinese-tier1-free-extraction.md), [아키텍처 사양서](../architecture.md)
 
 ## 맥락
 
@@ -41,9 +41,9 @@ UI 번역과 제안 문장 생성 언어 사이에는 다음 기술적 제약이
 
 - **런타임 UI·매니페스트 9개 언어 및 React Native RTL 스타일:** `client/i18n-resources.ts`(`defineTranslations`)와 `paseo-plugin.json` `translations`에 9개 언어를 수록하고 단위 테스트(`test/i18n.test.ts`)로 키 완전성과 공급자 안내 문구를 검증한다. 컴포넌트 레이아웃은 `paddingStart`, `paddingEnd`, `marginStart`, `marginEnd` 논리 스타일을 사용하고, 제안 텍스트에는 `writingDirection: "auto"`를 적용해 앱 UI 언어와 제안 문장 언어가 달라도 양방향 정렬이 유지되게 한다.
 - **앱 UI 로케일 폴백 제거 및 결정론적 생성 언어 순서:** 제안 생성 언어는 데몬에서 ① 설정 고정 언어 → ② 현재 대화의 가장 최근 사용자 자연어 발화(코드 펜스·인용·로그 제외)의 언어와 어조 → ③ 마지막 에이전트 답변의 자연어 언어 → ④ 무표시(`NONE`) 순으로 결정하며, 기기별 앱 UI 로케일은 사용하지 않는다. 번역용 2차 LLM 호출도 하지 않는다.
-- **Tier 1(`extract-only`) `v0.1.0` 언어 한정과 어조 보존:** `v0.1.0`의 Tier 1은 한국어(`ko`, 존댓말·반말 종결 어미 구분 보존)와 영어(`en`)만 변환하고 나머지 언어에서는 무표시로 둔다.
+- **Tier 1(`extract-only`) `v0.1.0` 언어 한정과 어조 보존 (이후 [CIR-007](../cir/CIR-007-japanese-and-chinese-tier1-free-extraction.md)에서 `ja`·`zh-CN` 확장):** `v0.1.0`의 Tier 1은 한국어(`ko`, 존댓말·반말 종결 어미 구분 보존)와 영어(`en`)만 변환하고 나머지 언어에서는 무표시로 두었으며, 이후 문법적 무결성이 검증된 일본어(`ja`, 정중체·반말 구분 보존)와 중국어 간체(`zh-CN`)까지 4개 언어로 확장했다. 동사 굴절·접속법 변화가 필요한 5개 언어(`es`, `fr`, `pt-BR`, `ru`, `ar`)는 계속 무표시로 두어 Tier 2·Tier 3 AI 제안이 처리한다.
 - **문자 체계별 코드 포인트 길이 및 9개 언어 안전 필터:** 길이는 유니코드 코드 포인트(`Array.from(text).length`) 기준으로 한글·CJK 주체 문장 `6~80자`, 기타 문자 체계 `12~140자`를 강제 상·하한으로 적용하며, 9개 언어 고위험 행동 승인 어휘와 명령어, 경로, URL, 따옴표로 감싼 자격증명 할당, 무의미 맞장구를 모두 차단한다.
-- **공개 문서 문장 단위 동기화:** [`README.md`](../../README.md)와 [`README.ko.md`](../../README.ko.md)를 동기화하고, 레지스트리 상세 페이지인 [`OVERVIEW.md`](../../OVERVIEW.md), [`OVERVIEW.ko.md`](../../OVERVIEW.ko.md), [`OVERVIEW.zh-CN.md`](../../OVERVIEW.zh-CN.md) 3종은 내부 파일 경로나 CLI 플래그, 금지 설치 명령어 없이 문장 단위로 동일하게 유지한다.
+- **공개 문서 문장 단위 동기화:** [`README.md`](../../README.md)와 [`README.ko.md`](../../README.ko.md)를 동기화하고, 레지스트리 상세 페이지인 [`OVERVIEW.md`](../../OVERVIEW.md), [`OVERVIEW.ko.md`](../../OVERVIEW.ko.md), [`OVERVIEW.ja.md`](../../OVERVIEW.ja.md), [`OVERVIEW.zh-CN.md`](../../OVERVIEW.zh-CN.md) 4종은 내부 파일 경로나 CLI 플래그, 금지 설치 명령어 없이 문장 단위로 동일하게 유지한다.
 
 ## 결과
 

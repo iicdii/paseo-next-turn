@@ -1,6 +1,6 @@
 # 문서 안내
 
-`paseo-next-turn`의 설계, 결정, 변경 의도를 기록하는 문서 디렉터리다. 현재 공개 배포 버전은 `v0.1.3`이다.
+`paseo-next-turn`의 설계, 결정, 변경 의도를 기록하는 문서 디렉터리다. 현재 공개 배포 버전은 `v0.1.4`이다.
 
 ## 문서 종류와 작성 기준
 
@@ -44,3 +44,4 @@
 | [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md) | 격리 헬퍼 절대 경로 허용, 인과 순번 포커스 확인, 다국어 진단 세분화 및 추출·안전 필터 보강 | 2026-12-21 |
 | [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md) | 네이티브 턴 대조, 미실행 시 단일 헬퍼 폴백, 9개 언어 안전 필터와 구독 호환 | 2026-12-22 |
 | [CIR-006](cir/CIR-006-codex-level-draft-autocomplete-windows-bridge-and-history-focus.md) | Codex 수준 초안 자동완성 필터, Windows `.cmd`·Microsoft Store 브리지 호환성 및 기존 완료 탭 포커스 제안 | 2026-12-22 |
+| [CIR-007](cir/CIR-007-japanese-and-chinese-tier1-free-extraction.md) | Tier 1 무과금 로컬 추출의 일본어·중국어 간체 확장 및 어조 보존 | 2026-12-24 |

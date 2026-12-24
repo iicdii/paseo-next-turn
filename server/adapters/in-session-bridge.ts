@@ -13,7 +13,13 @@ export function promptFor({ language, tone, shorthand }: PredictionInput) {
         : tone === "formal"
           ? "Use natural, concise formal Korean (존댓말) matching the user's messages."
           : "Mirror the user's exact Korean speech level (반말 vs 존댓말) and brevity from recent user turns."
-      : "Closely mirror the user's own tone, formality, and brevity from recent user turns (do not force stiff 'Please' when the user writes casually).";
+      : language === "ja"
+        ? tone === "informal"
+          ? "Use natural, concise casual Japanese (タメ口, e.g. '〜して' / '〜確認してみて') matching the user's messages."
+          : tone === "formal"
+            ? "Use natural, concise polite Japanese (敬語 / です・ます・〜してください) matching the user's messages; do NOT drop into casual タメ口 like 'うん、〜して'."
+            : "Mirror the user's exact Japanese speech level (敬語 です・ます vs タメ口) and brevity from recent user turns."
+        : "Closely mirror the user's own tone, formality, and brevity from recent user turns (do not force stiff 'Please' when the user writes casually).";
   return [
     "Predict the single next message the user is most likely to send in " +
       language +

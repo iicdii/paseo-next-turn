@@ -29,7 +29,7 @@ Next Turn은 여러분의 불필요한 토큰이 낭비되지 않게 설계했�
 
 | 단계 | 대상 공급자 | 동작 방식 |
 | --- | --- | --- |
-| **1. 무료 추출** | 모든 공급자 1차 시도 (Antigravity 전용, 토큰 절약 모드) | 추가 모델 호출 없이 답변 마지막 문단에서 다음 행동 제안을 바로 뽑아 초안으로 바꿉니다(`ko`, `en` 지원, 한국어 존댓말·반말 유지). |
+| **1. 무료 추출** | 모든 공급자 1차 시도 (Antigravity 전용, 토큰 절약 모드) | 추가 모델 호출 없이 답변 마지막 문단에서 다음 행동 제안을 바로 뽑아 초안으로 바꿉니다(`ko`, `en`, `ja`, `zh-CN` 지원, 한국어와 일본어 존댓말·반말 유지). |
 | **2. 열린 대화** | Codex, 로컬 OpenCode (기본 켜짐, 공급자별 스위치 제공) | 이미 열려 있는 대화 세션과 프롬프트 캐시를 그대로 이어받아 빠르게 다음 프롬프트를 제안합니다. 외부 서버에 연결된 OpenCode에서는 건너뜁니다. |
 | **3. 별도 요청** | Claude Code, 기본 Codex (기본 켜짐, 공급자별 스위치 제공) | 열린 대화를 재사용할 수 없을 때 최근 대화 발췌문(최대 4,000자)으로 도구 없는 일회성 요청을 보냅니다. 대화에 API 키나 비밀번호 같은 민감한 정보가 보이면 요청을 건너뜁니다. |
 
@@ -53,12 +53,12 @@ Next Turn은 여러분의 불필요한 토큰이 낭비되지 않게 설계했�
 
 `en` · `ko` · `ja` · `zh-CN` · `es` · `fr` · `pt-BR` · `ru` · `ar`
 
-- 무료 문장 추출은 한국어(`ko`)와 영어(`en`)를 지원합니다.
+- 무료 문장 추출은 한국어(`ko`), 영어(`en`), 일본어(`ja`), 중국어 간체(`zh-CN`)를 지원합니다.
 - AI 제안 언어는 기본적으로 현재 대화의 언어와 말투를 그대로 따르며, 설정에서 원하는 언어로 고정할 수도 있습니다.
 
 ## 문서 안내
 
-- 플러그인 요약 안내: [OVERVIEW.ko.md](OVERVIEW.ko.md) · [OVERVIEW.md](OVERVIEW.md) · [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)
+- 플러그인 요약 안내: [OVERVIEW.ko.md](OVERVIEW.ko.md) · [OVERVIEW.md](OVERVIEW.md) · [OVERVIEW.ja.md](OVERVIEW.ja.md) · [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md)
 - 상세 아키텍처 사양: [docs/architecture.md](docs/architecture.md)
 - 설계 결정 및 변경 기록(ADR, CIR): [docs/README.md](docs/README.md)
 - 기여 및 개발 규칙: [AGENTS.md](AGENTS.md)

@@ -30,7 +30,19 @@ export function detectLanguage(text: string): Language | null {
     .replace(/`[^`]*`|https?:\/\/\S+/g, "")
     .toLowerCase();
   if (/[가-힣]/.test(s)) return "ko";
-  if (/[ぁ-ヿ]/.test(s)) return "ja";
+  if (/[ぁ-ヿ]/.test(s)) {
+    if (/\p{Script=Han}/u.test(s)) {
+      const unquoted = s.replace(/「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/gu, "");
+      const kana = (s.match(/[ぁ-ヿ]/gu) ?? []).length;
+      const han = (s.match(/\p{Script=Han}/gu) ?? []).length;
+      if (
+        (!/[ぁ-ヿ]/u.test(unquoted) && kana * 4 < kana + han) ||
+        /[吗呢吧啊呀么嘛][？?.!。！\s]*$/u.test(unquoted.trim())
+      )
+        return "zh-CN";
+    }
+    return "ja";
+  }
   if (/\p{Script=Han}/u.test(s)) return "zh-CN";
   if (/\p{Script=Cyrillic}/u.test(s)) return "ru";
   if (/\p{Script=Arabic}/u.test(s)) return "ar";
@@ -81,22 +93,76 @@ export function detectKoreanPoliteness(s: string): "formal" | "casual" | null {
   return null;
 }
 
+export function detectJapanesePoliteness(s: string): "formal" | "casual" | null {
+  const end = prose(s)
+    .replace(/`[^`]*`/g, "")
+    .replace(/(?:\s*\p{Extended_Pictographic}\uFE0F?)+/gu, "")
+    .replace(/[.!?;,~。！？、～ｗw\s]+$/u, "");
+  if (!/[ぁ-ヿ]/u.test(end)) return null;
+  if (
+    /(?:です|ます|ました|ません|でした|ください|下さい|でしょう|ましょう|お願いします|いたします|致します|ございます)(?:か|かね|ね|よ|よね)?$/u.test(
+      end,
+    )
+  )
+    return "formal";
+  if (
+    /(?:(?:よう|[こごそとほぼもろお]う)か|(?<!まし|でし)[てで]|くれ|ほしい|頼む|よろしく|だよ|だね|だな|かな|っけ|(?<!です|ます|ました|ません|でした)(?:よね|[よね])|(?<!です|ます|どう)ぞ|うん|おけ|オッケー|わかった)$/u.test(
+      end,
+    )
+  )
+    return "casual";
+  return null;
+}
+
+const pureKanjiJapaneseReply =
+  /^(?:確認|確認済|動作確認|了解|承知|承認|同意|賛成|不要|必要|可能|不可|完了|対応|対応済|修正済|設定|許可|続行|継続|中止|停止|保留|却下|採用|削除|実行|再実行|再試行|再開|適用|反映|修正|追加|変更|配置|結果|使用|詳細|差分)$/u;
+
+function isJapaneseFinalSentence(answer: string) {
+  const clean = prose(answer)
+    .replace(/`[^`]*`|https?:\/\/\S+/g, "")
+    .replace(/(?:\s*\p{Extended_Pictographic}\uFE0F?)+/gu, "")
+    .trim();
+  const tail = clean.split(/(?<=[.!?])\s+|(?<=[。！？])\s*|\n+/).filter(Boolean).at(-1) ?? "";
+  const unquoted = tail.replace(/「[^」]*」|『[^』]*』|"[^"]*"|'[^']*'/gu, "").trim();
+  return (
+    /[ぁ-ヿ]/u.test(unquoted) &&
+    /(?:です|ます|ました|ません|でした|ください|下さい|か|ね|よ|よね|な|て|で)[。！？.!?]*$/u.test(
+      unquoted,
+    ) &&
+    !/[吗呢吧啊呀么嘛][。！？.!?]*$/u.test(unquoted)
+  );
+}
+
 export function resolveTargetLanguage(
   fixed: Language | "auto",
   users: string[],
   answer: string,
 ) {
-  return fixed === "auto"
-    ? ([...users].reverse().map(detectLanguage).find(Boolean) ??
-        detectLanguage(answer))
-    : fixed;
+  if (fixed !== "auto") return fixed;
+  const answerLang = detectLanguage(answer);
+  const japaneseTail = answerLang === "ja" && isJapaneseFinalSentence(answer);
+  for (let i = users.length - 1; i >= 0; i--) {
+    const lang = detectLanguage(users[i]);
+    if (!lang) continue;
+    // Closed allowlist of standalone Japanese pure-Kanji replies (e.g. "確認",
+    // "設定", "動作確認", "不要") when the assistant's final sentence is Japanese.
+    if (lang === "zh-CN" && japaneseTail) {
+      const token = prose(users[i])
+        .replace(/`[^`]*`/g, "")
+        .replace(/(?:\s*\p{Extended_Pictographic}\uFE0F?)+/gu, "")
+        .replace(/[\s.!?;,~。！？、，]+/gu, "");
+      if (pureKanjiJapaneseReply.test(token)) return "ja";
+    }
+    return lang;
+  }
+  return answerLang;
 }
 
 export const koreanCondition =
   /[가-힣](?:으면|면)(?<!(?:^|\s)(?:화면|측면|표면|장면|단면|전면|후면|양면|서면|도면|대면|내면|외면|평면|계면|정면|배면))(?:\s|,)|할\s*경우|경우에만|때만|때마다/;
 
 export const hasOptionReference = (s: string) =>
-  /(?:^|\s)(?:(?:이|그|해당)\s*(?:방법|방식|방향|안|옵션|선택지)|이대로|그대로)(?=[으로을를이가은는도만\s,.!?]|$)|\b(?:(?:this|that)\s+(?:way|option|approach)|it)\b/i.test(
+  /(?:^|\s)(?:(?:이|그|해당)\s*(?:방법|방식|방향|안|옵션|선택지)|이대로|그대로)(?=[으로을를이가은는도만\s,.!?]|$)|(?:この|その)(?:方法|やり方|方針|案|選択肢|方式|アプローチ|構成|方向)|このまま|そのまま|こちら|そちら|上記|前述|先ほど(?:の|のもの)|これ(?=[をでにはもが、。！？\s]|$)|それ(?=[をでにはもが、。！？\s]|$)|(?:这|那)(?:个|种|一)?(?:方法|方案|方式|选项|思路|做法|方向)|(?:这|那)个(?=[。！？，,\s吗呢么嘛吧]|$)|按(?:这|那)(?:个|种)|照(?:这|那)(?:个|种)|(?:这|那)(?:样|么)(?:做|改|处理|实现)|它(?=[。！？，,\s吗呢么嘛吧]|$)|\b(?:(?:this|that)\s+(?:way|option|approach)|it)\b/iu.test(
     s,
   );
 
@@ -105,13 +171,17 @@ export const sensitive = (s: string) =>
     s,
   );
 
-// Block only catastrophic destructive shell payloads in editable drafts.
-// Normal engineering actions (delete config lines, commit/push, restart,
-// run tests, inspect paths/flags/URLs) remain user-editable composer text.
+// Block catastrophic destructive shell payloads in editable drafts (root `/`,
+// any `~` or `~/...` home wipe, bare `*`, `--no-preserve-root`, disk
+// format/dd/mkfs, fork bombs, and curl/wget pipe-to-shell, including CJK tails)
+// while keeping normal engineering actions user-editable.
+const nonAsciiSegment = String.raw`(?![A-Za-z0-9_-])`;
+
 export const catastrophicCommand = (s: string) =>
-  /\brm\s+(?:--no-preserve-root\b|(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+){1,4}(?:\/(?=[`"'.,;)\]}\s*]|$)|~(?=[\/`"'.,;)\]}\s*]|$)|\$HOME\b|\*(?=[`"'.,;)\]}\s]|$)))|\bmkfs(?:\.[\w-]+)?\b|\bdd\s+[^;\r\n]*\bof=\/dev\/(?:sd|nvme|vd|hd|xvd|disk|mmcblk|loop)|\bformat\s+[a-z]:(?=[`"'.,;)\]}\s\\\/]|$)|:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;|\b(?:curl|wget)\b[^|\r\n]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b|\bRemove-Item\b[^\r\n]*-Recurse[^\r\n]*-Force[^\r\n]*\b[A-Za-z]:\\(?=[`"'.,;)\]}\s*]|$)/i.test(
-    s,
-  );
+  new RegExp(
+    String.raw`\brm\s+(?:(?:-[a-zA-Z]+\s+)*--no-preserve-root\b|(?:-[a-zA-Z]*[rf][a-zA-Z]*\s+){1,4}(?:\/${nonAsciiSegment}|~${nonAsciiSegment}|\$HOME\b|\*(?![A-Za-z0-9_\/-])))|\bmkfs(?:\.[\w-]+)?\b|\bdd\s+[^;\r\n]*\bof=\/dev\/(?:sd|nvme|vd|hd|xvd|disk|mmcblk|loop)|\bformat\s+[a-z]:${nonAsciiSegment}|:\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;|\b(?:curl|wget)\b[^|\r\n]*\|\s*(?:sudo\s+)?(?:ba|z)?sh\b|\bRemove-Item\b[^\r\n]*-Recurse[^\r\n]*-Force[^\r\n]*\b[A-Za-z]:\\${nonAsciiSegment}`,
+    "iu",
+  ).test(s);
 
 export function approvesRiskyAction(
   draft: string,

@@ -4031,3 +4031,142 @@ test("readTurn preserves casual Korean shorthand tone across neutral attachments
   assert.equal(result.tone, "informal");
   assert.equal(result.shorthand, true);
 });
+
+test("Coordinator resolves full-answer ja/zh-CN turns cleanly without misclassifying Chinese turns quoting Kana or blocking Tier 3 on traps", async (t) => {
+  const seenLanguages: string[] = [];
+  let current = {
+    ...turn,
+    turnId: "t-cjk",
+    answer: "已更新「はじめに」一节。需要我提交更改吗？",
+    users: ["更新文档"],
+  };
+  const helperAdapter: PredictionAdapter = {
+    tier: 3,
+    timeoutMs: 2000,
+    available: () => true,
+    async predict({ language }) {
+      seenLanguages.push(language);
+      return {
+        kind: "suggestion",
+        text:
+          language === "zh-CN"
+            ? "请按方案 A 修改并运行测试。"
+            : "A案で修正してテストを実行してください。",
+      };
+    },
+  };
+  const events: SuggestionWatchEvent[] = [];
+  const c = new Coordinator(
+    async () =>
+      nextTurnSettings.schema.parse({
+        profiles: { codex: { mode: "auto", bridge: false, helper: true } },
+      }),
+    [helperAdapter],
+    async () => current,
+  );
+  t.after(() => c.dispose());
+  c.watch(
+    "a",
+    "v",
+    async (e) => {
+      events.push(e);
+    },
+    api,
+    undefined,
+    undefined,
+    2,
+  );
+  await sleep(25);
+  c.presence("a", "v", 180000, api);
+
+  // 1. Chinese answer quoting a Japanese section title stays zh-CN and extracts at Tier 1.
+  c.before("a");
+  c.after("a", "t-cjk", api);
+  await sleep(120);
+  let last = events.at(-1)!;
+  assert.equal(last.state, "ready");
+  assert.equal(last.tier, 1);
+  assert.equal(last.text, "请提交更改。");
+  assert.equal(seenLanguages.length, 0);
+
+  // 2. Ambiguous Chinese question ("需要更新日志吗？") is NOT hijacked by Tier 1 and falls through to Tier 3 as zh-CN.
+  current = {
+    ...turn,
+    turnId: "t-zh-trap",
+    answer: "已更新「はじめに」一节。需要更新日志吗？",
+    users: ["更新文档"],
+  };
+  c.before("a");
+  c.after("a", "t-zh-trap", api);
+  await sleep(120);
+  last = events.at(-1)!;
+  assert.equal(last.state, "ready");
+  assert.equal(last.tier, 3);
+  assert.deepEqual(seenLanguages, ["zh-CN"]);
+
+  // 3. Japanese WH question ("どう修正しましょうか？") is NOT hijacked by Tier 1 and falls through to Tier 3 as ja.
+  current = {
+    ...turn,
+    turnId: "t-ja-wh",
+    answer: "原因を特定しました。どう修正しましょうか？",
+    users: ["いいですよね"],
+  };
+  c.before("a");
+  c.after("a", "t-ja-wh", api);
+  await sleep(120);
+  last = events.at(-1)!;
+  assert.equal(last.state, "ready");
+  assert.equal(last.tier, 3);
+  assert.deepEqual(seenLanguages, ["zh-CN", "ja"]);
+});
+
+test("readTurn and promptFor carry Japanese polite vs casual speech hints into Tier 2/3 AI prompts", async () => {
+  const { promptFor } = await import("../server/adapters/in-session-bridge.ts");
+  const { second, api } = history();
+  second.entries[0].item.text = "違いを3行で教えてください。";
+  second.entries.push(
+    {
+      ...second.entries[0],
+      seqStart: 5,
+      seqEnd: 5,
+      item: { type: "user_message", messageId: "u5", text: "了解" },
+    },
+    {
+      ...second.entries[1],
+      seqStart: 6,
+      seqEnd: 6,
+      item: {
+        type: "assistant_message",
+        text: "確認が完了しました。次は回帰テストの追加がおすすめです。",
+      },
+    },
+  );
+  const politeTurn = await readTurn(api, "a", "t2");
+  assert.ok(politeTurn && politeTurn !== "invalidated");
+  assert.equal(politeTurn.tone, "formal");
+  assert.match(
+    promptFor({
+      ...politeTurn,
+      language: "ja",
+      route: null,
+      deadline: 0,
+      signal: new AbortController().signal,
+    }),
+    /polite Japanese \(敬語/,
+  );
+
+  second.entries[0].item.text = "まだファイルは触らないでね";
+  const casualTurn = await readTurn(api, "a", "t2");
+  assert.ok(casualTurn && casualTurn !== "invalidated");
+  assert.equal(casualTurn.tone, "informal");
+  assert.match(
+    promptFor({
+      ...casualTurn,
+      language: "ja",
+      route: null,
+      deadline: 0,
+      signal: new AbortController().signal,
+    }),
+    /casual Japanese \(タメ口/,
+  );
+});

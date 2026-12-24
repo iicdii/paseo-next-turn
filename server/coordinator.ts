@@ -9,6 +9,7 @@ import {
 } from "../shared/contracts.ts";
 import {
   resolveTargetLanguage,
+  detectJapanesePoliteness,
   detectKoreanPoliteness,
   approvesRiskyAction,
   legacyValidSuggestion,
@@ -333,7 +334,10 @@ export async function readTurn(
   const answer = parts.join("\n\n");
   if (!answer) return null;
   const tone =
-    [...users].reverse().map(detectKoreanPoliteness).find(Boolean) ?? null;
+    [...users]
+      .reverse()
+      .map((u) => detectKoreanPoliteness(u) ?? detectJapanesePoliteness(u))
+      .find(Boolean) ?? null;
   const shorthand = users
     .slice(-3)
     .some((u) =>
