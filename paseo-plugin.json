@@ -21,11 +21,19 @@
     },
     "ja": {
       "name": "次のターン",
-      "description": "返信後に編集できる次のメッセージの下書きを提案します。"
+      "description": "返信後に編集できる次のメッセージの下書きを提案します。",
+      "media": [
+        "assets/screenshot-composer-ja.png",
+        "assets/screenshot-settings-ja.png"
+      ]
     },
     "zh-CN": {
       "name": "下一轮",
-      "description": "每次回复后建议一条可编辑的后续消息草稿。"
+      "description": "每次回复后建议一条可编辑的后续消息草稿。",
+      "media": [
+        "assets/screenshot-composer-zh-CN.png",
+        "assets/screenshot-settings-zh-CN.png"
+      ]
     },
     "es": {
       "name": "Siguiente turno",

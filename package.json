@@ -17,7 +17,11 @@
     "assets/screenshot-composer-en.png",
     "assets/screenshot-settings-en.png",
     "assets/screenshot-composer-ko.png",
-    "assets/screenshot-settings-ko.png"
+    "assets/screenshot-settings-ko.png",
+    "assets/screenshot-composer-ja.png",
+    "assets/screenshot-settings-ja.png",
+    "assets/screenshot-composer-zh-CN.png",
+    "assets/screenshot-settings-zh-CN.png"
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",

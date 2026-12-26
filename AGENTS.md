@@ -29,7 +29,7 @@ paseo plugin reload next-turn
 ## Directory Layout
 
 - `.github/workflows/`: CI (`ci.yml`) and tag-verified npm OIDC Trusted Publishing workflow (`release.yml`).
-- `assets/`: finalized plugin icons (`assets/icon.png`, `assets/icon.svg`, `assets/glyph.svg`) and localized product screenshots (`assets/screenshot-composer-en.png`, `assets/screenshot-settings-en.png`, `assets/screenshot-composer-ko.png`, `assets/screenshot-settings-ko.png`).
+- `assets/`: finalized plugin icons (`assets/icon.png`, `assets/icon.svg`, `assets/glyph.svg`) and localized product screenshots (`assets/screenshot-composer-{en,ko,ja,zh-CN}.png`, `assets/screenshot-settings-{en,ko,ja,zh-CN}.png`).
 - `docs/`: architecture specification, ADRs (`ADR-001`..`ADR-005`, with `ADR-003` superseded by `ADR-005`), and CIRs (`CIR-001`..`CIR-007`) (see [docs/README.md](docs/README.md)).
 - `index.client.tsx`: client runtime entry. Guards `client.addChatFooterItem`, registers the mobile/fallback footer card, visible-tab pill beacon (`addComposerPillItem`), settings screen, actions (`accept`, `dismiss`, `request`), keybindings (`Mod+Alt+Enter`, `Mod+Alt+Backspace`, `Mod+Alt+/`), Command Center items, translations, and the Desktop/Web inline `placeholder` and `Tab` layer.
 - `index.server.ts`: daemon subprocess entry. Registers settings, `agent.open.before` (`PluginLaunchWrap` for `in-session-bridge`), `agent.turn.before`, `agent.turn.after`, and `agent.close.after` hooks, standalone Node probe, local bridge IPC server, RPC handlers (`suggestion.accept`, `suggestion.dismiss`, `suggestion.request`, `suggestion.release`, `suggestion.presence`, `suggestion.diagnostics`), and the lease-free `suggestion.watch` (`{ agentId, viewerId?, seq?, leaseMs?, clientVersion? }`) interest subscription.
@@ -74,7 +74,7 @@ paseo plugin reload next-turn
 ## Documentation
 
 - Record architectural or design decisions as ADRs under `docs/adr/`, and record behavior-changing implementation work as CIRs under `docs/cir/`. See [docs/README.md](docs/README.md) for naming, templates, and guidelines.
-- Always update [README.md](README.md) and [README.ko.md](README.ko.md) together so both stay in sync.
+- Always update [README.md](README.md), [README.ko.md](README.ko.md), [README.ja.md](README.ja.md), and [README.zh-CN.md](README.zh-CN.md) together so all four stay in sync.
 - [OVERVIEW.md](OVERVIEW.md), [OVERVIEW.ko.md](OVERVIEW.ko.md), [OVERVIEW.ja.md](OVERVIEW.ja.md), and [OVERVIEW.zh-CN.md](OVERVIEW.zh-CN.md) are Paseo plugin registry listing pages. Keep all four synchronized sentence by sentence, never include `paseo plugin add`, `npm install`, or `npm i` anywhere in `OVERVIEW.md` or `OVERVIEW.*.md`, and leave out badges, changelogs, internal file paths, unverified CLI flags, and marketing language.
 
 ## Release
