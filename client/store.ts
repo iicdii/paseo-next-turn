@@ -33,7 +33,15 @@ export function activeLocation(
   return { workspaceId, paneId: tabs.length === 1 ? tabs[0].paneId : null, tabId: tabs[0].id };
 }
 
+export function isAccessDenied(error: unknown) {
+  const e = error as { code?: string; name?: string; message?: string } | null;
+  return e?.code === "access_denied" || e?.name === "PluginAccessDeniedError" ||
+    /not authorized for plugin (?:rpc|subscription)|access[_ ]denied/i.test(e?.message ?? String(error));
+}
+
 export class Store {
+  private readonly storeId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
+  private attempt = 0;
   private seq = 0;
   private listeners = new Set<() => void>();
   private revision = 0;
@@ -43,6 +51,8 @@ export class Store {
     report: (renew?: boolean, manual?: boolean, turnSeq?: number) => Promise<boolean>;
     request: (canSend: () => boolean) => Promise<void>;
     syncFocus: () => void;
+    deny: () => void;
+    current: () => string;
   }>();
   private beacons = new Map<symbol, { id: string; focused: boolean; location?: Location }>();
   private suggestions = new Map<string, { event: Ready }>();
@@ -85,8 +95,11 @@ export class Store {
   focused() {
     return [...this.beacons.values()].find((v) => v.focused)?.id;
   }
-  viewer(client: PluginClientContext, agentId: string, baseViewerId: string) {
-    let attempt = 0;
+  viewer(client: PluginClientContext, agentId: string, baseViewerId = this.storeId) {
+    let watchSeq: number | undefined;
+    let denied = false;
+    let onDenied: (() => void) | undefined;
+    let onStop: (() => void) | undefined;
     let viewerId = baseViewerId;
     let until = 0;
     let focusSeq = 0;
@@ -107,6 +120,20 @@ export class Store {
       pendingCompletionTurnSeq = undefined;
       until = 0;
     };
+    const deny = () => {
+      if (denied) return;
+      denied = true;
+      disconnect();
+      onDenied?.();
+    };
+    const guarded = async (rpc: () => Promise<boolean>) => {
+      const id = viewerId;
+      try { return await rpc() && id === viewerId && !denied; }
+      catch (error) {
+        if (id === viewerId && isAccessDenied(error)) deny();
+        return false;
+      }
+    };
     const arm = () => {
       clearTimeout(expiry);
       until = Date.now() + leaseDuration;
@@ -114,13 +141,12 @@ export class Store {
       return leaseDuration;
     };
     const report = async (renew = true, manual = false, turnSeq?: number): Promise<boolean> => {
-      if (this.viewers.get(agentId)?.report !== report) return false;
+      if (denied || !viewerId || this.viewers.get(agentId)?.report !== report) return false;
       const focused = this.focused() === agentId;
       if (focused && turnSeq !== undefined) pendingCompletionTurnSeq = turnSeq;
       if (!focused) {
         syncFocus();
       } else if (renew) arm();
-      if (!viewerId) return false;
       const leaseMs = Math.min(leaseDuration, until - Date.now());
       if (leaseMs <= 0) {
         pending?.resolve(false);
@@ -132,13 +158,14 @@ export class Store {
           return false;
         }
         releasedAt = ++this.seq;
-        return client.rpc(suggestionReleaseRpc, {
+        return guarded(() => client.rpc(suggestionReleaseRpc, {
+          ...(watchSeq !== undefined && { watchSeq }),
           agentId,
           viewerId,
           seq: releasedAt,
           reason: "unfocused",
           ...(focused && { expired: true }),
-        });
+        }));
       }
       if (connecting) {
         // Coalesce activity and turn completion while the subscription opens.
@@ -157,7 +184,8 @@ export class Store {
       const currentFocusSeq = focusSeq;
       const outgoingTurnSeq = !manual ? pendingCompletionTurnSeq : undefined;
       const includeFocusSeq = outgoingTurnSeq !== undefined || currentFocusSeq > 1;
-      const ok = await client.rpc(suggestionPresenceRpc, {
+      const ok = await guarded(() => client.rpc(suggestionPresenceRpc, {
+        ...(watchSeq !== undefined && { watchSeq }),
         agentId,
         viewerId,
         seq,
@@ -166,7 +194,7 @@ export class Store {
         ...(manual && { manual }),
         ...(includeFocusSeq && { focusSeq: currentFocusSeq }),
         ...(outgoingTurnSeq !== undefined && { turnSeq: outgoingTurnSeq }),
-      });
+      }));
       if (ok) focusConfirmed = true;
       if (ok && outgoingTurnSeq !== undefined && pendingCompletionTurnSeq === outgoingTurnSeq)
         pendingCompletionTurnSeq = undefined;
@@ -174,7 +202,7 @@ export class Store {
       return ok;
     };
     const request = async (canSend: () => boolean) => {
-      if (requesting || this.focused() !== agentId) return;
+      if (denied || requesting || this.focused() !== agentId) return;
       const initial = this.event(agentId);
       const replaceSuggestionId = initial?.state === "ready" ? initial.suggestionId : undefined;
       requesting = true;
@@ -184,16 +212,17 @@ export class Store {
             this.focused() !== agentId || !canSend()) return;
         const current = this.event(agentId);
         if ((current?.state === "ready" ? current.suggestionId : undefined) !== replaceSuggestionId) return;
-        const ok = await client.rpc(suggestionRequestRpc, {
+        const ok = await guarded(() => client.rpc(suggestionRequestRpc, {
+          ...(watchSeq !== undefined && { watchSeq }),
           agentId, viewerId, seq: ++this.seq, leaseMs: arm(), ...(replaceSuggestionId && { replaceSuggestionId }),
-        });
+        }));
         if (ok) focusConfirmed = true;
       } finally {
         requesting = false;
       }
     };
     const begin = (onBlur?: () => void) => {
-      viewerId = baseViewerId + "-" + ++attempt;
+      viewerId = baseViewerId + "-" + ++this.attempt;
       connecting = true;
       focusConfirmed = false;
       focusInterrupted = false;
@@ -211,6 +240,7 @@ export class Store {
         seq: ++this.seq,
         leaseMs: 0,
       };
+      watchSeq = input.seq;
       focusSeq = focused ? input.seq : 0;
       const ready = () => {
         if (input.viewerId !== viewerId || !connecting) return;
@@ -237,59 +267,101 @@ export class Store {
       pending = undefined;
     };
     const stop = () => {
+      onStop?.();
       disconnect();
       if (this.viewers.get(agentId)?.report === report) this.viewers.delete(agentId);
       this.cleanups.delete(stop);
     };
     const activity = () => requesting ? Promise.resolve(false) : report();
-    this.viewers.set(agentId, { report, request, syncFocus });
+    this.viewers.set(agentId, { report, request, syncFocus, deny, current: () => viewerId });
     this.cleanups.add(stop);
-    return { report, activity, begin, disconnect, stop };
+    return {
+      report, activity, begin, disconnect, stop, deny,
+      onDenied: (fn: () => void) => { onDenied = fn; },
+      onStop: (fn: () => void) => { onStop = fn; },
+    };
   }
   connect(client: PluginClientContext, agentId: string, viewer: ReturnType<Store["viewer"]>) {
     let disposed = false;
+    let denied = false;
+    let attemptGen = 0;
     let retry: ReturnType<typeof setTimeout> | undefined;
-    let close: (why: "typing" | "hidden") => void = () => {};
+    let close: (why: "typing" | "hidden", retryLater?: boolean, release?: boolean) => void = () => {};
+    viewer.onDenied(() => {
+      denied = true;
+      clearTimeout(retry);
+      close("hidden", false, false);
+    });
     const connect = () => {
-      if (disposed) return;
+      if (disposed || denied) return;
+      const gen = ++attemptGen;
       let closed = false;
+      let opened = false;
+      let closedBeforeReady = false;
+      let handle: (() => void) | undefined;
+      const current = () => gen === attemptGen && !closed && !disposed && !denied;
       const { input, ready } = viewer.begin(() => {
+        if (!current()) return;
         finish("hidden");
         connect();
       });
-      const finish = (why: "typing" | "hidden", retryLater = false) => {
-        if (closed) return;
+      const finish = (why: "typing" | "hidden", retryLater = false, release = true) => {
+        if (closed || gen !== attemptGen) return;
         closed = true;
         viewer.disconnect();
-        void client.rpc(suggestionReleaseRpc, {
-          agentId, viewerId: input.viewerId, seq: ++this.seq, reason: why,
-        }).catch(() => {});
+        if (release && !denied) {
+          try {
+            void client.rpc(suggestionReleaseRpc, {
+              agentId, viewerId: input.viewerId, watchSeq: input.seq, seq: ++this.seq, reason: why,
+            }).catch(() => {});
+          } catch { /* The transport may already be gone. */ }
+        }
         handle?.();
         this.update(agentId);
-        if (retryLater && !disposed) retry = setTimeout(connect, 1000);
+        if (retryLater && !disposed && !denied) retry = setTimeout(connect, 1000);
       };
       close = finish;
-      let handle: (() => void) | undefined;
-      const sub = client.subscribe(
-        suggestionWatchSub,
-        input,
-        (e) => {
-          if (!disposed && !closed) this.update(agentId, e);
-        },
-        { onClosed: () => finish("hidden", true) },
-      );
-      handle = sub;
-      if (closed) handle();
-      void sub.ready.then(() => {
-        if (!disposed && !closed) ready();
-      }).catch(() => finish("hidden", true));
+      const failed = (error: unknown) => {
+        if (!current()) return;
+        if (isAccessDenied(error)) viewer.deny();
+        else finish("hidden", true, false);
+      };
+      try {
+        const sub = client.subscribe(suggestionWatchSub, input, e => {
+          if (!current() || closedBeforeReady || e.agentId !== agentId) return;
+          const prev = this.events.get(agentId);
+          if (prev && (e.state === "idle" || e.epoch < prev.epoch || e.turnSeq < prev.turnSeq)) {
+            finish("hidden");
+            queueMicrotask(connect);
+            return;
+          }
+          this.update(agentId, e);
+        }, { onClosed: reason => {
+          if (!current()) return;
+          if (isAccessDenied(reason?.error)) viewer.deny();
+          else if (!opened) closedBeforeReady = true;
+          else finish("hidden", true);
+        } });
+        handle = sub;
+        if (closed) handle();
+        void sub.ready.then(() => {
+          if (!current()) return;
+          if (closedBeforeReady) return finish("hidden", true);
+          opened = true;
+          ready();
+        }, failed);
+      } catch (error) {
+        failed(error);
+      }
     };
-    connect();
-    return (reason: "typing" | "hidden") => {
+    const stop = (reason: "typing" | "hidden") => {
       disposed = true;
       clearTimeout(retry);
       close(reason);
     };
+    viewer.onStop(() => stop("hidden"));
+    connect();
+    return stop;
   }
   mount(id: string, key: symbol) {
     const all = this.owners.get(id) ?? new Map<symbol, boolean | undefined>();
@@ -464,6 +536,8 @@ export class Store {
       return list[0];
     };
     let pending;
+    const viewer = this.viewers.get(agentId);
+    const owner = viewer?.current();
     try {
       const initial = empty();
       if (!initial) return;
@@ -512,7 +586,8 @@ export class Store {
           state: "consumed",
         });
       await composer.focus();
-    } catch {
+    } catch (error) {
+      if (viewer && viewer.current() === owner && isAccessDenied(error)) viewer.deny();
       /* A disconnect cannot authorize a draft insertion. */
     } finally {
       if (pending) this.pending.delete(pending);

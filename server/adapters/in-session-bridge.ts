@@ -41,7 +41,11 @@ export function promptFor({ language, tone, shorthand }: PredictionInput) {
 export function inSessionBridge(
   current: () => Bridge | undefined,
 ): PredictionAdapter {
+  const lifetime = new AbortController();
+  const lifetimeSignal = lifetime.signal;
+  const notStarted = { kind: "unavailable", cause: "not_connected", spent: "none" } as const;
   return {
+    dispose: () => lifetime.abort(),
     tier: 2,
     timeoutMs: 6500,
     available: (route, id) =>
@@ -51,6 +55,9 @@ export function inSessionBridge(
       const bridge = current();
       if (!bridge || !route || !canBridge(route) || !sessionId)
         return { kind: "unavailable", cause: "not_connected", spent: "none" };
+      if (input.canStart && !(await input.canStart())) return notStarted;
+      if (input.signal.aborted || lifetimeSignal.aborted || Date.now() >= input.deadline)
+        return notStarted;
       return bridge.predict(
         route.base,
         agentId,

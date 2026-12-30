@@ -61,10 +61,8 @@ export function useInterest(client: PluginClientContext, agentId: string) {
   const active = useRef<(() => void) | null>(null);
   useEffect(() => {
     if (!show) return;
-    // A late release from a previous mount must never cancel a replacement.
-    const viewerId = Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
     let disposed = false;
-    const viewer = store.viewer(client, agentId, viewerId);
+    const viewer = store.viewer(client, agentId);
     let lastFocus = store.focused() === agentId;
     const renew = () => void viewer.report().catch(() => {});
     active.current = () => {
@@ -82,8 +80,8 @@ export function useInterest(client: PluginClientContext, agentId: string) {
       disposed = true;
       active.current = null;
       stopActivity();
-      viewer.stop();
       close(reason.current);
+      viewer.stop();
       store.cleanups.delete(stop);
     };
     store.cleanups.add(stop);

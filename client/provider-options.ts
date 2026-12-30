@@ -1,3 +1,4 @@
+import { providerConfig, isHelperCommandValid, hasIsolatedInstance } from "../shared/provider.ts";
 import type { usePaseo } from "@getpaseo/plugin/client";
 
 export function providerOptions(id: string, base = id, launchWrap = true) {
@@ -8,38 +9,35 @@ export function providerOptions(id: string, base = id, launchWrap = true) {
 
 export type ProviderOptions = ReturnType<typeof providerOptions>;
 
-export async function loadProviderOptions(api: ReturnType<typeof usePaseo>) {
+export async function loadProviderOptions(api: Pick<ReturnType<typeof usePaseo>, "config" | "providers">) {
   const { entries } = await api.providers.snapshot();
-  const providers = entries.some((e) => e.source === "custom")
-    ? await api.config
-        .get()
-        .then(({ config }) => config.providers)
-        .catch(() => null)
-    : null;
+  const config = await Promise.resolve().then(() => api.config.get()).then(r => r.config).catch(() => null);
   const profiles = new Map<string, ProviderOptions>();
-  for (const { provider, source, launchWrap } of entries) {
-    let base: string = provider;
-    if (source === "custom") {
-      if (providers === null) {
-        // Keep saved switches editable. The daemon still verifies eligibility.
-        profiles.set(provider, { localOnly: false, bridgeAllowed: !!launchWrap, helperAllowed: true });
-        continue;
-      }
-      const seen = new Set<string>();
-      while (providers && Object.hasOwn(providers, base)) {
-        const parent = providers[base]?.extends;
-        if (typeof parent !== "string") break;
-        if (seen.has(base)) {
-          base = "";
-          break;
-        }
-        seen.add(base);
-        base = parent;
-      }
-      if (base === provider || (base !== "claude" && !launchWrap))
-        base = "";
+  for (const entry of entries) {
+    const { provider, launchWrap } = entry;
+    if (entry.enabled === false) continue;
+    const local = providerOptions(provider, "", false);
+    if (entry.error || entries.filter(e => e.provider === provider).length !== 1) {
+      profiles.set(provider, local);
+      continue;
     }
-    profiles.set(provider, providerOptions(provider, base, !!launchWrap));
+    if (!config && entry.source === "custom") {
+      profiles.set(provider, { helperAllowed: false, bridgeAllowed: !!launchWrap, localOnly: !launchWrap });
+      continue;
+    }
+    const resolved = config ? providerConfig(config, provider, entry) : {
+      base: provider, sessionOnly: hasIsolatedInstance([], entry, provider), command: undefined, args: undefined,
+    };
+    if (!resolved) {
+      profiles.set(provider, local);
+      continue;
+    }
+    const { base, sessionOnly, command, args } = resolved;
+    const options = providerOptions(provider, base, !!launchWrap);
+    const platform = (globalThis as { process?: { platform?: string } }).process?.platform ??
+      (/^(?:[a-z]:[\\/]|\\\\)|\.(?:exe|cmd)$/i.test([command].flat()[0] ?? "") ? "win32" : "posix");
+    const helperAllowed = options.helperAllowed && !sessionOnly && isHelperCommandValid(base, command, args, platform);
+    profiles.set(provider, { bridgeAllowed: options.bridgeAllowed, helperAllowed, localOnly: !options.bridgeAllowed && !helperAllowed });
   }
   return profiles;
 }

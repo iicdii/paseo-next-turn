@@ -47,6 +47,8 @@ Every suggestion is checked for length and safety before it appears. Because Nex
 
 "Insert suggestions with Tab" applies only to your current computer and browser and does not sync across devices. Turning it off keeps inline suggestions and keyboard shortcuts active, and `Tab` yields automatically during IME composition or whenever autocomplete menus, popovers, modals, or attachments are open.
 
+Desktop and Web support both the original message box and the Tiptap editor in Paseo 0.23. On clients without a browser editor, use the card instead of Tab. Shared chats require access to the conversation, and only daemon managers can view diagnostics. Profiles with separate credentials skip independent requests. Codex can still reuse an eligible open session.
+
 ## Supported Languages
 
 The plugin UI and settings support all 9 Paseo app languages:

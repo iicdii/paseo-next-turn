@@ -96,3 +96,27 @@ test("dry run requires exactly one positive count, matching UUID and successful 
   await ledger.recover();
   assert.deepEqual(deletions, [id]);
 });
+
+test("runtime, persisted and previous session IDs require a complete non-aborted listing", async () => {
+  const abort = new AbortController();
+  const agent = {
+    runtimeInfo: { sessionId: "LIVE" },
+    persistence: { sessionId: "SAVED", previousSessions: [{ sessionId: "OLDER" }] },
+    previousSessions: [{ sessionId: "PREVIOUS" }],
+  };
+  const source = (pageInfo: object, after = () => {}) => ({
+    agents: { list: async () => {
+      after();
+      return { entries: [{ agent }], pageInfo };
+    } },
+  }) as unknown as Api;
+  assert.deepEqual(await registeredSessions(source({ hasMore: false })),
+    new Set(["live", "saved", "older", "previous"]));
+  for (const page of [{ hasMore: false, searchTruncated: true }, { hasMore: true, nextCursor: " " },
+    { hasMore: true, nextCursor: "loop" }, { hasMore: true, nextCursor: 1 }])
+    await assert.rejects(registeredSessions(source(page)));
+  await assert.rejects(registeredSessions(source({ hasMore: false }, () => abort.abort()), abort.signal));
+  await assert.rejects(registeredSessions(source({ hasMore: false }), abort.signal));
+  const { readFile } = await import("node:fs/promises");
+  assert.doesNotMatch(await readFile("index.server.ts", "utf8"), /new Ledger|\.recover\(/);
+});

@@ -1,3 +1,4 @@
+import { isWeb } from "./dom/host.ts";
 import { loadProviderOptions, providerOptions, type ProviderOptions } from "./provider-options.ts";
 import type { Store } from "./store.ts";
 import { useEffect, useLayoutEffect, useState } from "react";
@@ -93,7 +94,7 @@ export function Settings({ theme, layout, store }: PluginSurfaceProps & { store:
             onValueChange={(onSwitch) => save({ onSwitch })}
             disabled={host.saving}
           />
-          {layout.platform === "web" && device.status === "ready" ? (
+          {layout.platform === "web" && isWeb() && device.status === "ready" ? (
             <SettingsSwitch
               label={t("tab")}
               hint={t("tabHint")}
@@ -111,7 +112,7 @@ export function Settings({ theme, layout, store }: PluginSurfaceProps & { store:
       </SettingsSection>
       {[...new Set([...profiles.keys(), ...Object.keys(v.profiles)])].map((id) => {
         const p = v.profiles[id] ?? defaultProfile;
-        const { bridgeAllowed, helperAllowed, localOnly } = profiles.get(id) ?? providerOptions(id);
+        const { bridgeAllowed, helperAllowed, localOnly } = profiles.get(id) ?? providerOptions(id, "", false);
         const update = (patch: Partial<typeof p>) =>
           save({ profiles: { ...v.profiles, [id]: { ...p, ...patch } } });
         return (

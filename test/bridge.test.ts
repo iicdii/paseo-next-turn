@@ -577,6 +577,7 @@ test(
     send({ type: "hello", base: "codex", agent: "a", proto: 2 });
     await until(() => bridge.has("codex", "a"));
     const api = {
+      agents: { ref: (id: string) => ({ refresh: async () => ({ agent: { id } }) }) },
       config: { get: async () => ({ config: { providers: {} } }) },
       providers: {
         snapshot: async () => ({
@@ -739,6 +740,7 @@ async function nativeSession(t: TestContext) {
   const f = await fixture(t, "codex", nativeHarness);
   let serial = 0, helpers = 0, message = "msg_1";
   const api = {
+    agents: { ref: (id: string) => ({ refresh: async () => ({ agent: { id } }) }) },
     config: { get: async () => ({ config: { providers: {} } }) },
     providers: { snapshot: async () => ({ entries: [{ provider: "codex", launchWrap: true }] }) },
   } as unknown as Api;
@@ -845,6 +847,7 @@ test("legacy Codex is bypassed and a lost v2 request is never retried", async t 
   const hello = { type: "hello", agent: "a", base: "codex" };
   socket.write(JSON.stringify(hello) + "\n");
   const api = {
+    agents: { ref: (id: string) => ({ refresh: async () => ({ agent: { id } }) }) },
     config: { get: async () => ({ config: { providers: {} } }) },
     providers: { snapshot: async () => ({ entries: [{ provider: "codex", launchWrap: true }] }) },
   } as unknown as Api;
@@ -968,4 +971,32 @@ test("fragmented and oversized lines preserve bytes, CRLF and the final fragment
   f.child.stdin.end();
   await f.closed;
   assert.ok(f.output().equals(data));
+});
+
+test("empty home defaults safely and a relative dataDir disables the open hook", async t => {
+  const { runtimeDirectory } = await import("../index.server.ts");
+  const { homedir } = await import("node:os");
+  const home = process.env.PASEO_HOME;
+  t.after(() => {
+    if (home === undefined) delete process.env.PASEO_HOME;
+    else process.env.PASEO_HOME = home;
+  });
+  process.env.PASEO_HOME = "";
+  assert.equal(runtimeDirectory({ dataDir: "" }), join(homedir(), ".paseo", "data", "next-turn"));
+  const dataDir = join(tmpdir(), "owned");
+  assert.equal(runtimeDirectory({ dataDir: " " + dataDir + " " }), dataDir);
+  let open!: (event: object, ctx: object) => Promise<unknown>;
+  let reads = 0;
+  const dispose = contribute({
+    dataDir: "relative",
+    registerSettings: () => ({ read: async () => { reads++; }, subscribe: () => () => {} }),
+    addHook(name: string, fn: typeof open) {
+      if (name === "agent.open.before") open = fn;
+      return () => {};
+    },
+    handle() {},
+  } as unknown as Parameters<typeof contribute>[0]);
+  assert.equal(await open({ request: { provider: "codex" } }, {}), undefined);
+  assert.equal(reads, 0);
+  await dispose();
 });

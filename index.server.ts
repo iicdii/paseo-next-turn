@@ -1,10 +1,10 @@
 import { homedir } from "node:os";
 import { join, isAbsolute } from "node:path";
-import { Ledger, registeredSessions } from "./server/ledger.ts";
+import type { Api } from "./server/route.ts";
 import { randomUUID } from "node:crypto";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import * as c from "./shared/contracts.ts";
-import { Coordinator } from "./server/coordinator.ts";
+import { Coordinator, verifyAgentAccess } from "./server/coordinator.ts";
 
 import {
   canWrapCommand,
@@ -17,13 +17,29 @@ import { inSessionBridge } from "./server/adapters/in-session-bridge.ts";
 import { claudeHelper } from "./server/adapters/claude-helper.ts";
 import { codexHelper } from "./server/adapters/codex-helper.ts";
 
+function denied(): never {
+  throw Object.assign(new Error("access_denied: suggestion unavailable"), { code: "access_denied" });
+}
+type Caller = { account?: { id?: string }; origin?: { sessionId?: string | null } };
+export function callerKey(context: Caller, scopedHost: boolean, shared = false) {
+  if (!scopedHost && context.account === undefined && context.origin?.sessionId === undefined) return;
+  const account = context.account?.id?.trim();
+  const session = context.origin?.sessionId?.trim();
+  if (!account || (!session && (!shared || !scopedHost))) denied();
+  return JSON.stringify([account, session]);
+}
+export function runtimeDirectory(server: Pick<PluginServerContext, "dataDir">) {
+  const home = process.env.PASEO_HOME?.trim() || join(homedir(), ".paseo");
+  return server.dataDir?.trim() || join(home, "data", "next-turn");
+}
 export default function contribute(server: PluginServerContext) {
+  const daemonApi: Api | undefined = server.paseo;
+  const scopedHost = Boolean(daemonApi);
   const settings = server.registerSettings(c.nextTurnSettings);
-  const home = process.env.PASEO_HOME ?? join(homedir(), ".paseo");
-  const dir = join(home, "data", "next-turn");
+  const runtimeDir = runtimeDirectory(server);
   let bridge: Bridge | undefined;
-  const started = isAbsolute(home)
-    ? startBridge(dir)
+  const started = isAbsolute(runtimeDir)
+    ? startBridge(runtimeDir)
         .then((value) => {
           bridge = value;
         })
@@ -36,53 +52,55 @@ export default function contribute(server: PluginServerContext) {
   };
   const coordinator = new Coordinator(
     preferences,
-    isAbsolute(home)
-      ? [inSessionBridge(() => bridge), claudeHelper(dir), codexHelper(dir)]
+    isAbsolute(runtimeDir)
+      ? [inSessionBridge(() => bridge), claudeHelper(runtimeDir), codexHelper(runtimeDir)]
       : [],
+    undefined, daemonApi, scopedHost,
   );
-  // Paseo exposes its API in handler contexts, not during registration.
-  let recovery: Promise<void> | undefined;
-  let ledger: Ledger | undefined;
   const lifetime = new AbortController();
   const resolveNode = nodeResolver(lifetime.signal);
-  server.handle(
-    c.suggestionWatchSub,
-    ({ agentId, viewerId, seq, leaseMs, clientVersion }, { push, paseo }) => {
-      if (!ledger && isAbsolute(home)) {
-        ledger = new Ledger(join(home, "data"), () =>
-          registeredSessions(paseo, lifetime.signal),
-        );
-        recovery = ledger.recover();
-      }
-      const stop = coordinator.watch(agentId, viewerId ?? randomUUID(), push, paseo, leaseMs, seq, clientVersion);
-      // Reject readiness so the client retries with a fresh viewer and sequence.
-      if (!stop) throw new Error("Stale suggestion subscription");
-      return stop;
-    },
-  );
-  server.handle(
-    c.suggestionPresenceRpc,
-    ({ agentId, viewerId, seq, focused, leaseMs, manual, turnSeq, focusSeq }, { paseo }) =>
-      coordinator.presence(agentId, viewerId, focused ? leaseMs : 0, paseo, manual, seq, turnSeq, focusSeq),
-  );
-  server.handle(
-    c.suggestionReleaseRpc,
-    ({ agentId, viewerId, seq, reason, expired }, { paseo }) =>
-      reason === "unfocused"
-        ? coordinator.unfocus(agentId, viewerId, seq, paseo, expired)
-        : coordinator.release(agentId, viewerId, seq),
-  );
-  server.handle(c.suggestionRequestRpc, ({ agentId, viewerId, seq, leaseMs, replaceSuggestionId }, { paseo }) =>
-    // Anonymous requests can use existing focus but cannot supply a lease.
-    coordinator.request(agentId, paseo, viewerId,
-      viewerId === undefined && leaseMs !== undefined ? 0 : leaseMs, replaceSuggestionId, seq),
-  );
-  server.handle(c.suggestionAcceptRpc, (input, { paseo }) =>
-    coordinator.claim(input, "consumed", paseo),
-  );
-  server.handle(c.suggestionDismissRpc, (input) =>
-    coordinator.claim(input, "dismissed"),
-  );
+  async function authorize(ctx: Caller & { paseo: Api }, id: string, shared = false, signal?: AbortSignal) {
+    const key = callerKey(ctx, scopedHost, shared);
+    if (!(await verifyAgentAccess(ctx.paseo, id, signal)) || signal?.aborted) denied();
+    return key;
+  }
+  server.handle(c.suggestionWatchSub, async (input, ctx) => {
+    const { agentId, viewerId, seq, leaseMs, clientVersion } = input;
+    const key = await authorize(ctx, agentId, false, ctx.signal);
+    if (ctx.signal?.aborted || lifetime.signal.aborted) denied();
+    const stop = coordinator.watch(agentId, viewerId ?? randomUUID(), ctx.push, ctx.paseo,
+      leaseMs, seq, clientVersion, key, ctx.signal);
+    if (!stop) throw new Error("Stale suggestion subscription");
+    return stop;
+  });
+  server.handle(c.suggestionPresenceRpc, async (input, ctx) => {
+    const { agentId, viewerId, seq, focused, leaseMs, manual, turnSeq, focusSeq, watchSeq } = input;
+    const key = await authorize(ctx, agentId);
+    return coordinator.presence(agentId, viewerId, focused ? leaseMs : 0, ctx.paseo,
+      manual, seq, turnSeq, focusSeq, key, watchSeq);
+  });
+  server.handle(c.suggestionReleaseRpc, (input, ctx) => {
+    const { agentId, viewerId, seq, reason, expired, watchSeq } = input;
+    const key = callerKey(ctx, scopedHost);
+    return reason === "unfocused"
+      ? coordinator.unfocus(agentId, viewerId, seq, ctx.paseo, expired, key, watchSeq)
+      : coordinator.release(agentId, viewerId, seq, key, watchSeq);
+  });
+  server.handle(c.suggestionRequestRpc, async (input, ctx) => {
+    const { agentId, viewerId, seq, leaseMs, replaceSuggestionId, watchSeq } = input;
+    if (scopedHost && viewerId === undefined) denied();
+    const key = await authorize(ctx, agentId);
+    return coordinator.request(agentId, ctx.paseo, viewerId,
+      viewerId === undefined && leaseMs !== undefined ? 0 : leaseMs, replaceSuggestionId, seq, key, watchSeq);
+  });
+  server.handle(c.suggestionAcceptRpc, async (input, ctx) => {
+    await authorize(ctx, input.agentId, true);
+    return coordinator.claim(input, "consumed", ctx.paseo);
+  });
+  server.handle(c.suggestionDismissRpc, async (input, ctx) => {
+    await authorize(ctx, input.agentId, true);
+    return coordinator.claim(input, "dismissed", ctx.paseo);
+  });
   server.handle(c.suggestionDiagnosticsRpc, () =>
     coordinator.diagnostics.slice(),
   );
@@ -90,12 +108,13 @@ export default function contribute(server: PluginServerContext) {
     server.addHook("agent.open.before", async ({ request }, { paseo }) => {
       if (request.wrap || request.background || request.purpose === "history")
         return;
+      if (!isAbsolute(runtimeDir)) return;
       try {
         const prefs = await preferences();
         const profile = prefs.profiles[request.provider] ?? c.defaultProfile;
         if (!prefs.enabled || profile.mode !== "auto" || !profile.bridge)
           return;
-        const route = await resolveRoute(paseo, request.provider, null, {
+        const route = await resolveRoute(daemonApi ?? paseo, request.provider, null, {
           allowSessionModel: true,
         });
         if (!route || !canBridge(route)) return;
@@ -138,7 +157,7 @@ export default function contribute(server: PluginServerContext) {
       "agent.turn.after",
       async ({ agent, outcome, turnId }, { paseo }) => {
         if (!agent.background && outcome.kind === "completed")
-          coordinator.after(agent.id, turnId, paseo);
+          coordinator.after(agent.id, turnId, daemonApi ?? paseo);
       },
     ),
     server.addHook("agent.close.after", async ({ agent }) =>
@@ -147,11 +166,9 @@ export default function contribute(server: PluginServerContext) {
   ];
   return async () => {
     lifetime.abort();
-    ledger?.dispose();
     await Promise.allSettled([
       coordinator.dispose(),
       started.then(() => bridge?.dispose()),
-      recovery,
       ...stops.map(async (stop) => stop()),
     ]);
   };

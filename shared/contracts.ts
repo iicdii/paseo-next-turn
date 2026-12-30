@@ -95,28 +95,33 @@ const watchInput = agent.extend({
 });
 export const suggestionWatchSub = defineSubscription({
   name: "suggestion.watch",
+  permissions: ["workspace.write", "daemon.manage"],
   input: watchInput,
   event: SuggestionWatchEvent,
 });
 const output = z.boolean();
 export const suggestionAcceptRpc = defineRpc({
   name: "suggestion.accept",
+  permissions: ["workspace.write", "daemon.manage"],
   input: claim,
   output,
 });
 export const suggestionDismissRpc = defineRpc({
   name: "suggestion.dismiss",
+  permissions: ["workspace.write", "daemon.manage"],
   input: claim,
   output,
 });
 export const suggestionRequestRpc = defineRpc({
   name: "suggestion.request",
-  input: watchInput.extend({ replaceSuggestionId: id.optional() }),
+  permissions: ["workspace.write", "daemon.manage"],
+  input: watchInput.extend({ watchSeq: seq, replaceSuggestionId: id.optional() }),
   output,
 });
-const viewer = agent.extend({ viewerId: id, seq });
+const viewer = agent.extend({ viewerId: id, seq, watchSeq: seq });
 export const suggestionReleaseRpc = defineRpc({
   name: "suggestion.release",
+  permissions: ["workspace.write", "daemon.manage"],
   input: viewer.extend({
     reason: z.enum(["typing", "unfocused", "hidden"]),
     expired: z.boolean().optional(),
@@ -125,6 +130,7 @@ export const suggestionReleaseRpc = defineRpc({
 });
 export const suggestionPresenceRpc = defineRpc({
   name: "suggestion.presence",
+  permissions: ["workspace.write", "daemon.manage"],
   input: viewer.extend({
     focused: z.boolean(),
     manual: z.boolean().optional(),
@@ -145,6 +151,7 @@ const diagnostic = z.object({
 export type Diagnostic = z.infer<typeof diagnostic>;
 export const suggestionDiagnosticsRpc = defineRpc({
   name: "suggestion.diagnostics",
+  permissions: ["daemon.manage"],
   input: z.object({}),
   output: z.array(diagnostic),
 });

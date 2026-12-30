@@ -105,12 +105,20 @@ export class Ledger {
   }
 }
 
+type History = { previousSessions?: { sessionId?: string }[] };
+function previous(value: unknown) {
+  const sessions = (value as History | undefined)?.previousSessions ?? [];
+  if (!Array.isArray(sessions)) throw Error("incomplete_agent_list");
+  return sessions;
+}
+
 export async function registeredSessions(api: Api, signal?: AbortSignal) {
   const result = new Set<string>();
   const seen = new Set<string>();
   let cursor: string | undefined;
   do {
-    const { entries, pageInfo } = await api.agents.list({
+    if (signal?.aborted) throw Error("cancelled");
+    const page = await api.agents.list({
       filter: {
         includeArchived: true,
         includeInternal: true,
@@ -121,15 +129,28 @@ export async function registeredSessions(api: Api, signal?: AbortSignal) {
       page: { limit: 100, cursor },
       signal,
     });
-    for (const { agent } of entries) {
-      const id = agent.runtimeInfo?.sessionId;
-      if (id) result.add(id.toLowerCase());
+    if (signal?.aborted) throw Error("cancelled");
+    const { entries, pageInfo } = page;
+    if (("searchTruncated" in page && page.searchTruncated) ||
+        ("searchTruncated" in pageInfo && pageInfo.searchTruncated) ||
+        typeof pageInfo.hasMore !== "boolean")
+      throw Error("incomplete_agent_list");
+    for (const entry of entries) {
+      const { agent } = entry;
+      const saved = agent.persistence;
+      for (const source of [
+        agent.runtimeInfo, saved, ...previous(entry), ...previous(agent),
+        ...previous(saved), ...previous(agent.runtimeInfo),
+      ]) {
+        if (source?.sessionId) result.add(source.sessionId.toLowerCase());
+      }
     }
     if (!pageInfo.hasMore) break;
-    if (!pageInfo.nextCursor || seen.has(pageInfo.nextCursor))
+    if (typeof pageInfo.nextCursor !== "string" || !pageInfo.nextCursor.trim() || seen.has(pageInfo.nextCursor))
       throw Error("incomplete_agent_list");
     cursor = pageInfo.nextCursor;
     seen.add(cursor);
   } while (cursor);
+  if (signal?.aborted) throw Error("cancelled");
   return result;
 }

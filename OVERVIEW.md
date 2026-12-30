@@ -14,6 +14,8 @@ Next Turn follows the provider and model from your current Paseo chat, running a
 
 Visible chats show free extraction suggestions, while AI suggestions run only on the single focused chat with an empty input and no queued messages. If a reply finishes while you are on another tab, or when you focus an already-completed chat tab, "Suggest when I return to a chat" (on by default) creates one suggestion without spending tokens on unviewed tabs. Starting to type cancels pending work right away, and repeated timeouts pause automatic requests temporarily. When multiple devices watch the same chat, at most one suggestion is generated per turn and accepting, dismissing, or rewinding clears it everywhere.
 
+Desktop and Web support both the original message box and the Tiptap editor in Paseo 0.23. On clients without a browser editor, use the card instead of Tab. Shared chats require access to the conversation, and only daemon managers can view diagnostics. Profiles with separate credentials skip independent requests. Codex can still reuse an eligible open session.
+
 ## Languages
 
 - The plugin UI and manifest support all nine Paseo app languages: English (`en`), Korean (`ko`), Japanese (`ja`), Simplified Chinese (`zh-CN`), Spanish (`es`), French (`fr`), Brazilian Portuguese (`pt-BR`), Russian (`ru`), and Arabic (`ar`).

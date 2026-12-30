@@ -33,7 +33,33 @@ function forWatcher(watcher: Watcher, event: Event): Event {
   const { agentId, epoch, turnSeq, turnId } = event;
   return { agentId, epoch, turnSeq, turnId, state: "skipped", reason: "filtered" };
 }
+async function accessibleAgent(api: Api, id: string, signal?: AbortSignal) {
+  if (signal?.aborted) return "denied" as const;
+  try {
+    const snapshot = await api.agents.ref(id).refresh();
+    if (signal?.aborted || snapshot?.agent?.id !== id) return "denied" as const;
+    return snapshot.agent;
+  } catch (error) {
+    const e = error as { code?: string; name?: string; message?: string } | null;
+    if (signal?.aborted || e?.code === "access_denied" || e?.name === "PluginAccessDeniedError" ||
+        /not authorized|access[_ ]denied|permission denied|not found|forbidden/i.test(e?.message ?? String(error)))
+      return "denied" as const;
+    return "transient" as const;
+  }
+}
+
+export async function verifyAgentAccess(api: Api, id: string, signal?: AbortSignal) {
+  const access = await accessibleAgent(api, id, signal);
+  return typeof access !== "string" && !signal?.aborted;
+}
+
 type Watcher = {
+  callerKey?: string;
+  api: Api;
+  signal?: AbortSignal;
+  generation: number;
+  deliverSeq: number;
+  offAbort?: () => void;
   clientVersion: number;
   push: Listener;
   watchSeq: number;
@@ -72,6 +98,8 @@ class Session {
   debounce?: { timer: Timer; switched: boolean };
   paid = false;
   closed = false;
+  observeOwner?: "daemon" | Watcher;
+  observeGeneration = 0;
   stopObserving?: () => void;
   observationReady?: Promise<boolean>;
   observationFailed = false;
@@ -232,7 +260,7 @@ function message(entry: Entry, epoch: string) {
   return { id, text: item.text };
 }
 function firstGoal(entries: Entry[], epoch: string) {
-  const first = entries.find((e) => e.item.type === "user_message");
+  const first = entries.find((e) => e.item.type === "user_message" && e.item.text.trim());
   return first ? (message(first, epoch) ?? null) : null;
 }
 async function readGoal(ref: AgentRef, tail: Page) {
@@ -292,6 +320,7 @@ export async function readTurn(
   const a = page.agent;
   if (
     !a ||
+    a.nextTurnPending ||
     a.activeTurn ||
     a.pendingPermissions.length ||
     queue.held ||
@@ -301,6 +330,8 @@ export async function readTurn(
     page.gap
   )
     return null;
+  let tailUserId: string | undefined;
+  const authors: (string | undefined)[] = [];
   const users: string[] = [];
   const userMessageIds: string[] = [];
   const boundary = page.entries.findLastIndex(
@@ -323,9 +354,12 @@ export async function readTurn(
     if (index > lastAssistant && (user || item.type === "assistant_message")) return null;
     if (turnId !== null && id && turnId !== id) continue;
     if (user) {
+      tailUserId ??= user.id;
+      if (sourceTurn === null) parts.length = 0;
+      if (!user.text.trim()) continue;
+      authors.push(item.type === "user_message" ? item.author?.accountId : undefined);
       users.push(user.text);
       userMessageIds.push(user.id);
-      if (sourceTurn === null) parts.length = 0;
     } else if (item.type === "assistant_message") {
       if (sourceTurn === null && id != null) parts.length = 0;
       else if ((id ?? null) === sourceTurn) parts.push(item.text);
@@ -333,12 +367,14 @@ export async function readTurn(
   }
   const answer = parts.join("\n\n");
   if (!answer) return null;
+  const author = authors.at(-1);
+  const samples = author ? users.filter((_, i) => authors[i] === author) : users;
   const tone =
-    [...users]
+    [...samples]
       .reverse()
       .map((u) => detectKoreanPoliteness(u) ?? detectJapanesePoliteness(u))
       .find(Boolean) ?? null;
-  const shorthand = users
+  const shorthand = samples
     .slice(-3)
     .some((u) =>
       /(?:^|\s)(?:ㅇㅇ|ㄱㄱ|ㅇㅋ)(?:\s|$|[.!?;,~])|(?:임|음|함|됨|셈)[.!?;,~ㅋㅎ]*$/m.test(
@@ -352,6 +388,7 @@ export async function readTurn(
     answer,
     users,
     userMessageIds,
+    tailUserId,
     timelineEpoch: page.epoch,
     segmentStart: page.activeSegmentStartSeq,
     tailSeq: segment.at(-1)?.seqEnd,
@@ -376,14 +413,34 @@ export async function readTurn(
   return turn;
 }
 export class Coordinator {
-  private ordered(s: Session, viewer: string, seq?: number, allowGrace = false) {
+  private ordered(s: Session, viewer: string, seq?: number, allowGrace = false, callerKey?: string, watchSeq?: number) {
     const watcher = s.watchers.get(viewer) ?? (allowGrace ? s.grace.get(viewer)?.watcher : undefined);
-    if (!watcher) return false;
-    if (seq === undefined) return watcher.seq < 0 && !watcher.retiredNoSeq;
+    if (!watcher || watcher.callerKey !== callerKey ||
+        (watchSeq !== undefined && watcher.watchSeq !== watchSeq)) return false;
+    if (seq === undefined) return !this.scopedHost && watcher.seq < 0 && (allowGrace || !watcher.retiredNoSeq);
+    if (!Number.isSafeInteger(seq) || seq < 0) return false;
     if (seq <= watcher.seq) return false;
     watcher.seq = seq;
     watcher.retiredNoSeq = false;
     return true;
+  }
+  private readonly daemonApi?: Api;
+  private readonly scopedHost: boolean;
+  private generation = 0;
+  private retiredBaseAttempts = new Map<string, number>();
+  private retiredOpaqueViewers = new Set<string>();
+  // Keep a single high-water mark per Store even when individual sessions close.
+  private retired(viewer: string, retire = false) {
+    const match = /^(.+)-([1-9]\d*)$/.exec(viewer);
+    if (!match || !Number.isSafeInteger(Number(match[2]))) {
+      const stale = this.retiredOpaqueViewers.has(viewer);
+      if (retire) this.retiredOpaqueViewers.add(viewer);
+      return stale;
+    }
+    const attempt = Number(match[2]);
+    const highest = this.retiredBaseAttempts.get(match[1]) ?? 0;
+    if (retire && attempt > highest) this.retiredBaseAttempts.set(match[1], attempt);
+    return attempt <= highest;
   }
   private sessions = new Map<string, Session>();
   private selector = new ContextSelector();
@@ -396,7 +453,11 @@ export class Coordinator {
     settings: () => Promise<Preferences>,
     adapters: PredictionAdapter[] = [],
     read = readTurn,
+    daemonApi?: Api,
+    scopedHost = !!daemonApi,
   ) {
+    this.daemonApi = daemonApi;
+    this.scopedHost = scopedHost;
     this.settings = settings;
     this.adapters = [extractOnly, ...adapters];
     this.read = read;
@@ -411,7 +472,85 @@ export class Coordinator {
   }
   private publish(s: Session, change: SnapshotChange) {
     s.event = { ...header(s), ...change };
-    for (const watcher of s.watchers.values()) void watcher.push(forWatcher(watcher, s.event)).catch(() => {});
+    for (const [viewer, watcher] of s.watchers) void this.deliver(s, viewer, watcher, s.event);
+  }
+  private async deliver(s: Session, viewer: string, watcher: Watcher, event: Event) {
+    const seq = ++watcher.deliverSeq;
+    if (watcher.signal?.aborted) return;
+    if (event.state === "ready" && (this.scopedHost || watcher.api !== this.daemonApi)) {
+      const access = await accessibleAgent(watcher.api, event.agentId, watcher.signal);
+      if (seq !== watcher.deliverSeq || s.watchers.get(viewer) !== watcher ||
+          s.event !== event || watcher.signal?.aborted) return;
+      if (access === "denied") return this.revoke(s, viewer, watcher);
+      if (access === "transient") return;
+    }
+    try { await watcher.push(forWatcher(watcher, event)); } catch { /* disconnected */ }
+  }
+  private revoke(s: Session, viewer: string, watcher: Watcher) {
+    if (s.watchers.get(viewer) !== watcher) return;
+    this.detach(s.event.agentId, viewer);
+    if (s.paid && !s.liveFocused()) s.cancel();
+  }
+  private async hasAuthorizedWatcher(
+    s: Session, eligible = (_: string) => true, job = s.job, paid = false,
+  ) {
+    for (const [viewer, w] of s.watchers) {
+      if (!job || job.signal.aborted || s.job !== job) return false;
+      if (!eligible(viewer) || w.signal?.aborted) continue;
+      const generation = w.generation;
+      const agent = await accessibleAgent(w.api, s.event.agentId, w.signal);
+      if (!job || job.signal.aborted || s.job !== job) return false;
+      if (w.signal?.aborted || s.watchers.get(viewer)?.generation !== generation) continue;
+      if (agent === "transient") continue;
+      if (agent === "denied") this.revoke(s, viewer, w);
+      else if (eligible(viewer)) return !paid || !agent.nextTurnPending;
+    }
+    return false;
+  }
+  private hasAuthorizedFocusedWatcher(s: Session, manual: boolean, viewer: string | undefined, job: AbortController) {
+    return this.hasAuthorizedWatcher(s, key =>
+      (!manual || viewer === undefined || viewer === key) && (s.focus.get(key) ?? 0) > Date.now(), job, true);
+  }
+  private sessionApi(s: Session) {
+    if (this.daemonApi) return this.daemonApi;
+    const live = [...s.watchers.values()].filter(w => !w.signal?.aborted);
+    return (live.find(w => w === s.observeOwner) ?? live[0])?.api;
+  }
+  private transfer(s: Session, watcher: Watcher) {
+    watcher.offAbort?.();
+    if (s.observeOwner !== watcher) return;
+    const sameLive = [...s.watchers.values()].find(w => !w.signal?.aborted && w.api === watcher.api);
+    if (sameLive) {
+      s.observeOwner = sameLive;
+      return;
+    }
+    // Legacy hosts share a plugin-lifetime API. Keep observing through a short
+    // disconnect, but never let grace alone authorize a new read or prediction.
+    if (!this.scopedHost && !this.daemonApi && !s.closed && !this.sessionApi(s) && s.grace.size) {
+      const retained = [...s.grace.values()].find(g => g.watcher.api === watcher.api);
+      if (retained) {
+        s.observeOwner = retained.watcher;
+        return;
+      }
+    }
+    s.stopObserving?.();
+    s.observeOwner = undefined;
+    s.currentIdentity = undefined;
+    s.observeGeneration++;
+    const retry = s.pending && !s.paid && !s.manual;
+    s.cancel();
+    if (this.sessionApi(s) && !s.closed) {
+      this.observe(s);
+      if (retry) this.schedule(s, Date.now(), true, 0);
+    } else if (!this.daemonApi) {
+      this.selector.clear(s.event.agentId);
+      s.firstUserMessageId = undefined;
+      if (s.event.state === "ready") {
+        this.invalidate(s);
+        s.evaluatedFocused = false;
+      }
+      s.evaluated = false;
+    }
   }
   private invalidate(s: Session) {
     this.selector.clear(s.event.agentId);
@@ -445,19 +584,19 @@ export class Coordinator {
       this.changed(s, turn) ||
       (s.lastSeq !== undefined &&
         s.lastSeq === turn.tailSeq &&
-        s.lastTailUserId !== turn.userMessageIds?.[0])
+        s.lastTailUserId !== (turn.tailUserId ?? turn.userMessageIds?.[0]))
     )
       return undefined;
     return this.selector.cached(turn.agentId, this.scope(s, turn));
   }
   private track(s: Session, turn: Turn) {
     const changed = this.changed(s, turn);
-    const tailId = turn.userMessageIds?.[0] || undefined;
-    const first =
-      turn.firstUserMessageId ?? (turn.hasOlder ? undefined : tailId);
+    const tailId = turn.tailUserId ?? turn.userMessageIds?.[0];
+    const first = turn.firstUserMessageId ?? (turn.hasOlder ? undefined : tailId);
     if (
       s.lastProvider !== undefined &&
-      (changed || s.firstUserMessageId !== first)
+      (changed || s.firstUserMessageId !== first ||
+        (s.lastSeq !== undefined && s.lastSeq === turn.tailSeq && s.lastTailUserId !== tailId))
     )
       this.invalidate(s);
     s.lastProvider = turn.profile;
@@ -471,8 +610,11 @@ export class Coordinator {
     if (turn.firstGoal !== undefined)
       this.selector.remember(turn.agentId, this.scope(s, turn), turn.firstGoal);
   }
-  private observe(s: Session, api: Api) {
-    if (s.stopObserving || !api.agents?.ref) return;
+  private observe(s: Session) {
+    const api = this.sessionApi(s);
+    if (s.stopObserving || !api) return;
+    s.observeOwner = this.daemonApi ? "daemon" : [...s.watchers.values()].find(w => w.api === api);
+    if (!api.agents?.ref) return;
     const ref = s.ref(api);
     s.currentIdentity = () => identity(ref.current?.());
     if (!ref.subscribe || !ref.timeline?.subscribe) return;
@@ -486,36 +628,56 @@ export class Coordinator {
       s.evaluatedFocused = false;
       this.invalidate(s);
     };
-    const offTimeline = ref.timeline.subscribe(({ event }) => {
-      if (
-        event.type === "rewind" ||
-        event.type === "replacement" ||
-        event.type === "subscription_restored" ||
-        event.type === "error"
-      )
-        reset();
-      if (event.type === "error" && s.stopObserving === stop) {
-        s.observationFailed = true;
-        stop();
-      }
-    });
-    const offAgent = ref.subscribe((update) => {
-      if (update.kind !== "upsert") return reset();
-      const a = update.agent;
-      s.observedIdentity = identity(a);
-      if (
-        s.changed(a.provider, a.runtimeInfo?.sessionId ?? null, currentModel(a))
-      )
-        reset();
-    });
+    function unsubscribe(off?: () => void) {
+      // During reload the host can dispose the API before aborting watches.
+      try { off?.(); } catch { /* Keep releasing the other subscription. */ }
+    }
+    let offTimeline: ReturnType<typeof ref.timeline.subscribe> | undefined;
+    let offAgent: () => void;
+    try {
+      offTimeline = ref.timeline.subscribe(({ event }) => {
+        if (
+          event.type === "rewind" ||
+          event.type === "replacement" ||
+          event.type === "subscription_restored" ||
+          event.type === "error"
+        )
+          reset();
+        if (event.type === "error" && s.stopObserving === stop) {
+          s.observationFailed = true;
+          stop();
+        }
+      });
+      offAgent = ref.subscribe((update) => {
+        if (s.stopObserving !== stop) return;
+        if (update.kind !== "upsert") return reset();
+        const a = update.agent;
+        s.observedIdentity = identity(a);
+        if (
+          s.changed(a.provider, a.runtimeInfo?.sessionId ?? null, currentModel(a))
+        )
+          reset();
+      });
+    } catch {
+      s.stopObserving = undefined;
+      s.observeOwner = undefined;
+      s.currentIdentity = undefined;
+      s.observedIdentity = undefined;
+      s.observationReady = undefined;
+      s.observationFailed = true;
+      // Closing a partially opened timeline can also reject its ready promise.
+      void Promise.resolve(offTimeline?.ready).catch(() => {});
+      unsubscribe(offTimeline);
+      return;
+    }
     function stop() {
       if (s.stopObserving !== stop) return;
       s.stopObserving = undefined;
       s.currentIdentity = undefined;
       s.observedIdentity = undefined;
       s.observationReady = undefined;
-      offAgent();
-      offTimeline();
+      unsubscribe(offAgent);
+      unsubscribe(offTimeline);
     }
     s.stopObserving = stop;
     s.observationReady = Promise.resolve(offTimeline.ready).then(
@@ -532,14 +694,17 @@ export class Coordinator {
   }
   watch(id: string, viewer: string, push: Listener, api: Api, leaseMs?: number): () => void;
   watch(id: string, viewer: string, push: Listener, api: Api, leaseMs: number | undefined,
-    seq: number | undefined, clientVersion?: number): false | (() => void);
-  watch(id: string, viewer: string, push: Listener, api: Api, _leaseMs?: number, seq?: number, clientVersion = 1) {
+    seq: number | undefined, clientVersion?: number, callerKey?: string, signal?: AbortSignal): false | (() => void);
+  watch(id: string, viewer: string, push: Listener, api: Api, _leaseMs?: number, seq?: number, clientVersion = 1, callerKey?: string, signal?: AbortSignal) {
+    if (signal?.aborted || (this.scopedHost && !callerKey) || this.retired(viewer) ||
+        (seq !== undefined && (!Number.isSafeInteger(seq) || seq < 0))) return false;
     const s = this.get(id);
     const current = s.watchers.get(viewer) ?? s.grace.get(viewer)?.watcher;
-    if (current && (seq === undefined ? current.seq >= 0 : seq <= current.seq)) return false;
+    if (current && (current.callerKey !== callerKey || (seq === undefined ? current.seq >= 0 : seq <= current.seq))) return false;
     const now = Date.now();
     const initialSeq = seq ?? -1;
     const watcher: Watcher = {
+      api, callerKey, signal, generation: ++this.generation, deliverSeq: 0,
       clientVersion,
       push,
       watchSeq: initialSeq,
@@ -554,42 +719,52 @@ export class Coordinator {
       idleExpired: false,
       completionConfirmed: false,
     };
-    if (!s.closed) this.observe(s, api);
     clearTimeout(s.grace.get(viewer)?.timer);
     s.grace.delete(viewer);
+    // A reconnect normally has a fresh viewer ID. Adopt the retained observer
+    // before its former owner's grace timer can expire.
+    const retained = !s.watchers.size ? s.observeOwner : undefined;
     s.watchers.set(viewer, watcher);
+    if (current) this.transfer(s, current);
+    if (retained && retained !== "daemon" && retained !== current) this.transfer(s, retained);
+    if (!s.closed) this.observe(s);
     // Legacy watch leases are untrusted until the client confirms readiness.
     s.focus.delete(viewer);
     if (!s.gracedFocused() && s.paid) s.cancel();
-    void push(forWatcher(watcher, s.event)).catch(() => {});
+    void this.deliver(s, viewer, watcher, s.event);
     // A newly loaded plugin has no completion timestamp for existing history.
     if (!s.closed && !s.pending && !s.evaluated)
-      this.schedule(s, api, Date.now(), true, 15);
-    return () => {
+      this.schedule(s, Date.now(), true, 15);
+    const cleanup = () => {
       if (s.watchers.get(viewer) !== watcher) return;
       s.watchers.delete(viewer);
+      if (this.scopedHost || watcher.seq >= 0) this.retired(viewer, true);
       s.grace.set(viewer, {
         watcher,
         timer: setTimeout(() => this.detach(id, viewer), 1500),
       });
+      this.transfer(s, watcher);
     };
+    signal?.addEventListener("abort", cleanup, { once: true });
+    watcher.offAbort = () => signal?.removeEventListener("abort", cleanup);
+    return cleanup;
   }
-  unfocus(id: string, viewer: string, seq: number | undefined, _api: Api, expired = false) {
-    return this.clearFocus(id, viewer, seq, true, expired);
+  unfocus(id: string, viewer: string, seq: number | undefined, _api: Api, expired = false, callerKey?: string, watchSeq?: number) {
+    return this.clearFocus(id, viewer, seq, true, expired, callerKey, watchSeq);
   }
   private clearFocus(
     id: string,
     viewer: string,
     seq: number | undefined,
     retire: boolean,
-    expired = false,
+    expired = false, callerKey?: string, watchSeq?: number,
   ) {
     const s = this.sessions.get(id);
     if (!s) return false;
     const watcher = s.watchers.get(viewer) ?? s.grace.get(viewer)?.watcher;
     if (!watcher) return false;
     const until = s.focus.get(viewer) ?? 0;
-    if (seq !== undefined && !this.ordered(s, viewer, seq, true)) return false;
+    if (!this.ordered(s, viewer, seq, true, callerKey, watchSeq)) return false;
     if (retire) watcher.retiredNoSeq = true;
     const validExpiry =
       expired &&
@@ -604,11 +779,6 @@ export class Coordinator {
         watcher.retiredFocusSeq = Math.max(watcher.retiredFocusSeq, watcher.lastFocusSeq, seq);
         s.completionWatchers.delete(watcher);
       }
-    } else if (watcher.seq >= 0) {
-      watcher.idleExpired = false;
-      watcher.unfocusSeq = Math.max(watcher.unfocusSeq, watcher.seq);
-      watcher.retiredFocusSeq = Math.max(watcher.retiredFocusSeq, watcher.lastFocusSeq, watcher.seq);
-      s.completionWatchers.delete(watcher);
     } else {
       watcher.idleExpired = expired || (until > 0 && until - Date.now() <= 2_000);
       if (!watcher.idleExpired) s.completionWatchers.delete(watcher);
@@ -631,11 +801,11 @@ export class Coordinator {
     id: string,
     viewer: string,
     lease: number,
-    api: Api,
+    _api: Api,
     manual = false,
     seq?: number,
     turnSeq?: number,
-    focusSeq?: number,
+    focusSeq?: number, callerKey?: string, watchSeq?: number,
   ) {
     const s = this.sessions.get(id);
     if (!s) return false;
@@ -653,8 +823,8 @@ export class Coordinator {
       )
         return false;
     }
-    if (!lease) return this.clearFocus(id, viewer, seq, false, false);
-    if (!this.ordered(s, viewer, seq)) return false;
+    if (!lease) return this.clearFocus(id, viewer, seq, false, false, callerKey, watchSeq);
+    if (!this.ordered(s, viewer, seq, false, callerKey, watchSeq)) return false;
     const now = Date.now();
     const initialFocusSeq =
       focusSeq ??
@@ -702,7 +872,7 @@ export class Coordinator {
     if (completionRenewal) this.clearTransientDiagnostics(s);
     if (manual && s.pending && !s.manual && !s.paid) s.cancel();
     if (!manual && ((s.debounce?.switched && !s.paid && !s.manual) || this.canResume(s, completionRenewal))) {
-      this.schedule(s, api, Date.now(), !s.completionFocused(), 0);
+      this.schedule(s, Date.now(), !s.completionFocused(), 0);
     }
     return true;
   }
@@ -717,23 +887,21 @@ export class Coordinator {
           (s.skippedUnfocused || (completionRenewal && s.skippedSwitch))))
     );
   }
-  release(id: string, viewer: string, seq?: number) {
+  release(id: string, viewer: string, seq?: number, callerKey?: string, watchSeq?: number) {
     const s = this.sessions.get(id);
-    if (
-      (s?.watchers.has(viewer) || s?.grace.has(viewer)) &&
-      seq !== undefined &&
-      !this.ordered(s, viewer, seq, true)
-    )
-      return false;
+    if (!s || !this.ordered(s, viewer, seq, true, callerKey, watchSeq)) return false;
     return this.detach(id, viewer);
   }
   private detach(id: string, viewer: string) {
     const s = this.sessions.get(id);
-    if (!s || (!s.watchers.has(viewer) && !s.grace.has(viewer))) return false;
+    const watcher = s?.watchers.get(viewer) ?? s?.grace.get(viewer)?.watcher;
+    if (!s || !watcher) return false;
+    this.retired(viewer, true);
     clearTimeout(s.grace.get(viewer)?.timer);
     s.grace.delete(viewer);
     s.focus.delete(viewer);
     s.watchers.delete(viewer);
+    this.transfer(s, watcher);
     s.releasedViewer = s.watchers.size > 0 || s.grace.size > 0;
     if (!s.watchers.size && !s.grace.size) {
       s.presenceSeen = false;
@@ -775,6 +943,7 @@ export class Coordinator {
       s.event.suggestionId !== suggestionId
     )
       return false;
+    if (this.scopedHost && !api) return false;
     const card = s.event;
     const expected = JSON.stringify([
       s.lastProvider,
@@ -786,31 +955,28 @@ export class Coordinator {
       this.invalidate(s);
       return false;
     };
-    const live = s.currentIdentity?.();
-    if (live && live !== expected) return stale();
-    if (state === "consumed" && api) {
+    if (api) {
       s.claiming = true;
       try {
-        const ref = s.ref(api);
+        const ref = api.agents.ref(agentId);
         const snapshot = await ref.refresh();
         if (
+          snapshot?.agent?.id !== agentId || snapshot.agent.nextTurnPending ||
           this.sessions.get(agentId) !== s ||
           s.event !== card ||
           s.observationFailed
         )
           return false;
-        const current = s.currentIdentity?.();
-        if (
-          identity(snapshot?.agent ?? null) !== expected ||
-          (current && current !== expected)
-        )
-          return stale();
+        if (!snapshot.agent.provider) return false;
+        if (identity(snapshot.agent) !== expected) return stale();
       } catch {
         return false;
       } finally {
         s.claiming = false;
       }
     }
+    const live = s.currentIdentity?.();
+    if (live && live !== expected) return stale();
     s.cancel();
     this.publish(s, { state });
     return true;
@@ -833,10 +999,10 @@ export class Coordinator {
     for (const watcher of s.watchers.values()) watcher.completionConfirmed = false;
     this.publish(s, { state: "cleared" });
   }
-  after(id: string, turnId: string | null, api: Api) {
+  after(id: string, turnId: string | null, _api: Api) {
     const s = this.get(id);
     s.closed = false;
-    if (s.watchers.size) this.observe(s, api);
+    if (s.watchers.size) this.observe(s);
     if (s.completed && s.turnId === turnId) return;
     if (s.completed || s.evaluated || s.pending) this.before(id);
     s.turnId = turnId;
@@ -867,20 +1033,23 @@ export class Coordinator {
       (w) => w.seq >= 0 || (w.hadPresence && !s.liveFocused()),
     );
     if (needsConfirmation) this.publish(s, { state: "cleared" });
-    this.schedule(s, api, s.completed, false);
+    this.schedule(s, s.completed, false);
   }
-  private schedule(s: Session, api: Api, start: number, switched: boolean, delay = switched ? 0 : 80) {
+  private schedule(s: Session, start: number, switched: boolean, delay = switched ? 0 : 80) {
     s.cancel();
     const timer = setTimeout(() => {
       s.debounce = undefined;
-      void this.run(s, api, start, (s.job = new AbortController()), false, switched);
+      const api = this.sessionApi(s);
+      if (api) void this.run(s, api, start, (s.job = new AbortController()), false, switched);
     }, delay);
     s.debounce = { timer, switched };
   }
-  request(id: string, api: Api, viewerId?: string, leaseMs?: number, replaceSuggestionId?: string, seq?: number) {
+  request(id: string, _api: Api, viewerId?: string, leaseMs?: number, replaceSuggestionId?: string, seq?: number, callerKey?: string, watchSeq?: number) {
     const s = this.sessions.get(id);
     if (!s || s.closed || !s.watchers.size) return false;
-    if (viewerId !== undefined && !this.ordered(s, viewerId, seq)) return false;
+    const api = this.sessionApi(s);
+    if (!api || (viewerId === undefined && (this.scopedHost || callerKey || watchSeq !== undefined))) return false;
+    if (viewerId !== undefined && !this.ordered(s, viewerId, seq, false, callerKey, watchSeq)) return false;
     // Only replace the exact draft that was visible at click time.
     if (replaceSuggestionId !== undefined &&
         (s.event.state !== "ready" || s.event.suggestionId !== replaceSuggestionId)) return false;
@@ -903,6 +1072,7 @@ export class Coordinator {
     if (s.job && (s.manual || s.paid)) return false;
     s.cancel();
     s.manual = true;
+    const trigger = viewerId ? s.watchers.get(viewerId) : undefined;
     return this.run(
       s,
       api,
@@ -910,7 +1080,8 @@ export class Coordinator {
       (s.job = new AbortController()),
       true,
       false,
-      () => eligible && s.requestFocused(viewerId),
+      () => eligible && s.requestFocused(viewerId) && (!viewerId || s.watchers.get(viewerId) === trigger),
+      viewerId,
     );
   }
   private async run(
@@ -920,9 +1091,12 @@ export class Coordinator {
     job: AbortController,
     manual: boolean,
     switched: boolean,
-    canStart = () => s.liveFocused(),
+    focusedNow = () => s.liveFocused(),
+    triggeringViewer?: string,
   ) {
     const { signal } = job;
+    const generation = s.observeGeneration;
+    const liveJob = () => !signal.aborted && s.job === job && generation === s.observeGeneration;
     let provider: string | undefined;
     let tier: Diagnostic["tier"];
     let timer: Timer | undefined;
@@ -936,6 +1110,7 @@ export class Coordinator {
       }
     };
     const skip = (reason: DiagnosticReason) => {
+      if (!liveJob()) return false;
       s.evaluated = true;
       s.skippedUnfocused = reason === "unfocused";
       s.skippedSwitch = reason === "on_switch_disabled";
@@ -981,6 +1156,7 @@ export class Coordinator {
       if (s.observationFailed) return skip("unavailable");
       if (s.observationReady && !(await wait(s.observationReady))) return false;
       if (signal.aborted) return false;
+      if (!(await wait(this.hasAuthorizedWatcher(s))) || !liveJob()) return false;
       const [prefs, turn] = await wait(
         Promise.all([
           this.settings(),
@@ -994,6 +1170,7 @@ export class Coordinator {
         ]),
       );
       if (signal.aborted) return false;
+      if (!liveJob()) return false;
       if (turn === "invalidated") {
         this.invalidate(s);
         return false;
@@ -1006,7 +1183,7 @@ export class Coordinator {
         turn.model,
       ]);
       const isCurrent = () => {
-        if (signal.aborted || s.observationFailed) return false;
+        if (!liveJob() || s.observationFailed) return false;
         const live = s.currentIdentity?.();
         if (
           (initial && initial !== expected) ||
@@ -1034,6 +1211,7 @@ export class Coordinator {
       const { firstGoal, ...currentTurn } = turn;
       const input = { ...currentTurn, language, signal };
       tier = 1;
+      // Local extraction reuses the authorized read. Delivery checks each viewer again.
       const local = await wait(
         extractOnly.predict({ ...input, deadline, route: null }),
       );
@@ -1059,7 +1237,7 @@ export class Coordinator {
       };
       const extracted = normalizeOutcome(local);
       if (extracted.kind === "suggestion") return ready(extracted.text, 1);
-      const focused = canStart();
+      const focused = focusedNow();
       if (turn.profile === "antigravity") return skip("local_only_provider");
       if (profile.mode !== "auto" || this.adapters.length === 1)
         return skip("extract_only");
@@ -1070,6 +1248,17 @@ export class Coordinator {
       const useBridge = profile.bridge;
       if (!profile.helper && !useBridge) return skip("tier3_locked");
       arm(manual ? 12000 : Math.max(...this.adapters.map((a) => a.timeoutMs)));
+      const canStart = async () => {
+        if (!liveJob() || !focusedNow()) return false;
+        if (this.daemonApi) {
+          const snapshot = await s.ref(api).refresh();
+          if (!liveJob() || snapshot?.agent?.id !== turn.agentId || snapshot.agent.nextTurnPending) return false;
+        }
+        const authorized = await this.hasAuthorizedFocusedWatcher(s, manual, triggeringViewer, job);
+        return authorized && liveJob() && focusedNow() && isCurrent() && Date.now() < deadline &&
+          (manual || prefs.onSwitch || s.completionFocused()) && !s.ref(api).current?.()?.nextTurnPending;
+      };
+      if (!(await wait(canStart())) || !liveJob()) return skip(focusedNow() ? "busy" : "unfocused");
       const route = await wait(
         resolveRoute(api, turn.profile, turn.model, {
           // Resolve inherited local-only providers even with the bridge off.
@@ -1078,6 +1267,7 @@ export class Coordinator {
         }),
       );
       if (signal.aborted) return false;
+      if (!liveJob()) return false;
       if (!route) return skip("bridge_unavailable");
       if (route.base === "antigravity") return skip("local_only_provider");
       const available = (a: PredictionAdapter) => a.available?.(route, turn.agentId) ?? true;
@@ -1116,7 +1306,7 @@ export class Coordinator {
         return false;
       }
       if (!isCurrent()) return false;
-      if (!canStart()) return skip("unfocused");
+      if (!(await wait(canStart())) || !liveJob()) return skip(focusedNow() ? "busy" : "unfocused");
       if (!manual && !s.completionFocused() && !prefs.onSwitch)
         return skip(!s.completed ? "history_only" : "on_switch_disabled");
       const finish = this.limits.reserve(turn.profile, manual);
@@ -1139,12 +1329,12 @@ export class Coordinator {
             const budget = manual ? 12000 : helper?.timeoutMs ?? 0;
             if (result.cause !== "stale_turn" && helper && available(helper) &&
                 Date.now() < deadline && start + budget - Date.now() >= 2500 &&
-                isCurrent() && canStart() && (manual || s.completionFocused() || prefs.onSwitch)) {
+                isCurrent() && await canStart() && liveJob() && (manual || s.completionFocused() || prefs.onSwitch)) {
               arm(budget);
               tier = 3;
               context = selectContext();
               if (!context) return null;
-              if (start + budget - Date.now() < 2500 || !isCurrent() || !canStart())
+              if (start + budget - Date.now() < 2500 || !isCurrent() || !(await canStart()) || !liveJob())
                 return result;
               unspent = false;
               result = await invoke(helper);
@@ -1205,6 +1395,7 @@ export class Coordinator {
       s.stopObserving?.();
       s.grace.forEach(({ timer }) => clearTimeout(timer));
       s.grace.clear();
+      for (const watcher of s.watchers.values()) watcher.offAbort?.();
       s.watchers.clear();
     }
     this.sessions.clear();

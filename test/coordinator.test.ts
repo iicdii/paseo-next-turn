@@ -21,6 +21,7 @@ import { Coordinator, Limits, readTurn } from "../server/coordinator.ts";
 import { canHelp, resolveRoute, type Api } from "../server/route.ts";
 import type { PredictionAdapter } from "../server/adapters/types.ts";
 const api = {
+  agents: { ref: (id: string) => ({ refresh: async () => ({ agent: { id } }) }) },
   config: { get: async () => ({ config: { providers: {} } }) },
   providers: {
     snapshot: async () => ({
@@ -41,10 +42,12 @@ const turn = {
   answer: "Should I add integration tests?",
   users: ["Please check the tests"],
 };
-function setup(adapter?: PredictionAdapter) {
+const delivered = () => new Promise<void>(resolve => setImmediate(resolve));
+function setup(adapter?: PredictionAdapter, daemon?: Api) {
   const events: SuggestionWatchEvent[] = [];
   const c = new Coordinator(settings, adapter ? [adapter] : [], async () =>
     adapter ? { ...turn, turnId: "sample", answer: "All done." } : turn,
+    daemon, false,
   );
   const watch = (viewer = "v") =>
     c.watch(
@@ -101,7 +104,7 @@ test("manual deadline, reconnect grace and immediate last focus release", async 
       assert.ok(input.deadline - Date.now() > 7500);
       return new Promise(() => {});
     },
-  });
+  }, api);
   t.after(() => c.dispose());
   const disconnect = watch();
   c.presence("a", "v", 180000, api);
@@ -212,7 +215,7 @@ test("network disconnect keeps a running prediction for exactly 1.5 seconds", as
       job = signal;
       return new Promise(() => {});
     },
-  });
+  }, api);
   const disconnect = watch();
   c.presence("a", "v", 180000, api);
   const pending = c.request("a", api);
@@ -243,6 +246,7 @@ test("manual Tier 1 requests work with automatic mode off", async () => {
     api,
   );
   assert.ok(await c.request("a", api));
+  await delivered();
   assert.equal(events.at(-1)?.state, "ready");
   await c.dispose();
 });
@@ -292,6 +296,7 @@ test("held queue blocks reads and session model is inherited only by Tier 2", as
     ...api,
     agents: {
       ref: () => ({
+        refresh: async () => ({ agent: { id: "a" } }),
         queue: { list: async () => ({ items: [], held }) },
         timeline: {
           refetch: async () => ({
@@ -392,6 +397,7 @@ test("route constraints and private Codex provider override", async () => {
 const auto = { mode: "auto", bridge: true, helper: true };
 function routes(providers: Record<string, object>, envOverrides = {}) {
   return {
+    agents: api.agents,
     config: { get: async () => ({ config: { providers, envOverrides } }) },
     providers: {
       snapshot: async () => ({
@@ -554,11 +560,14 @@ test("aborted predictions hold global and profile slots until settlement", async
     }),
   );
   t.after(() => c.dispose());
+  let attempt = 0;
   for (const id of ["codex", "codex", "second", "third"]) {
-    focus(c, api, id);
+    const viewer = "slot-" + ++attempt;
+    c.watch(id, viewer, async () => {}, api);
+    c.presence(id, viewer, 180000, api);
     const pending = c.request(id, api);
     await new Promise((r) => setImmediate(r));
-    c.release(id, "v");
+    c.release(id, viewer);
     await pending;
   }
   assert.equal(max, 2);
@@ -572,7 +581,7 @@ test("closed sessions are reclaimed after the last release or grace expiry", asy
   const { c, watch, events } = setup();
   t.after(() => c.dispose());
   for (const grace of [true, false]) {
-    const disconnect = watch();
+    const disconnect = watch(grace ? "first" : "v");
     assert.equal(events.at(-1)?.state, "idle");
     c.close("a");
     c.reset();
@@ -581,7 +590,7 @@ test("closed sessions are reclaimed after the last release or grace expiry", asy
       t.mock.timers.tick(1500);
     } else c.release("a", "v");
   }
-  watch();
+  watch("last");
   assert.equal(events.at(-1)?.state, "idle");
 });
 test("rate limited predictions block the next request without exposing raw data", async (t) => {
@@ -616,6 +625,7 @@ test("readTurn uses the latest provider segment and real message IDs", async () 
   const mock = {
     agents: {
       ref: () => ({
+        refresh: async () => ({ agent: { id: "a" } }),
         queue: { list: async () => ({ items: [] }) },
         timeline: {
           refetch: async () => ({
@@ -665,6 +675,7 @@ test("Codex to Claude, session, model and rewind changes invalidate earlier card
   );
   c.presence("a", "v", 180000, api);
   assert.ok(await c.request("a", api));
+  await delivered();
   for (const patch of [
     { profile: "claude" },
     { sessionId: "other" },
@@ -676,6 +687,7 @@ test("Codex to Claude, session, model and rewind changes invalidate earlier card
     const message = "Please check batch " + prev.epoch;
     current = { ...current, ...patch, users: [message] };
     assert.ok(await c.request("a", api));
+    await delivered();
     assert.equal(events.at(-2)?.state, "cleared");
     assert.equal(events.at(-1)?.epoch, prev.epoch + 1);
     assert.ok(contexts.at(-1)?.includes("goal=" + message));
@@ -694,6 +706,7 @@ test("live rewind and agent updates clear ready cards, cancel pending work and d
     ...api,
     agents: {
       ref: () => ({
+        refresh: async () => ({ agent: { id: "a" } }),
         subscribe: (fn: typeof agent) => {
           agent = fn;
           return off;
@@ -748,6 +761,7 @@ test("live rewind and agent updates clear ready cards, cancel pending work and d
       }),
   ]) {
     assert.ok(await c.request("a", observed));
+    await delivered();
     const ready = events.at(-1)!;
     assert.ok(ready.state === "ready");
     change();
@@ -875,6 +889,7 @@ const withHelper = async () =>
   nextTurnSettings.schema.parse({ profiles: { codex: auto } });
 function history(ready = Promise.resolve()) {
   const agent = {
+    id: "a",
     provider: "codex",
     model: "m",
     runtimeInfo: { sessionId: "session" },
@@ -927,6 +942,7 @@ function history(ready = Promise.resolve()) {
   };
   const ref = {
     queue: { list: async () => ({ items: [] }) },
+    refresh: async () => ({ agent: state.current }),
     current: () => state.current,
     subscribe: (fn: typeof update) => {
       update = fn;
@@ -1087,7 +1103,7 @@ for (const remaining of ["no", "unfocused", "focused"]) {
     const c = new Coordinator(withHelper, [adapter], async () => ({
       ...turn,
       answer: "Done.",
-    }));
+    }), api, false);
     t.after(() => c.dispose());
     disconnect = focus(c, api);
     assert.equal(await c.request("a", api), false);
@@ -1124,6 +1140,7 @@ test("first timeline read invalidates stale provider, session or model before pu
       api,
     );
     assert.equal(await c.request("a", api), false);
+    await delivered();
     assert.equal(events.at(-1)?.state, "cleared");
     assert.equal(events.at(-1)?.epoch, 1);
     assert.ok(!events.some((e) => e.state === "ready"));
@@ -1150,6 +1167,7 @@ test("current snapshot changes during prediction invalidate the card even withou
   );
   c.presence("a", "v", 180000, api);
   assert.equal(await c.request("a", api), false);
+  await delivered();
   assert.equal(events.at(-1)?.state, "cleared");
 });
 
@@ -1257,6 +1275,7 @@ test("a silent session change between ready and claim clears the old card", asyn
     api,
   );
   assert.ok(await c.request("a", api));
+  await delivered();
   const card = events.at(-1)!;
   assert.ok(card.state === "ready");
   state.current = { ...state.current, runtimeInfo: { sessionId: "new" } };
@@ -1276,9 +1295,11 @@ function clientFixture() {
   const state = { agent: first.agent, refs: 0, refreshes: 0, after: 0 };
   const client = createPaseoApi({
     getLastServerInfoMessage: () => null,
-    subscribeAgentTimeline: () =>
+    observeTimeline: () =>
       Object.assign(() => {}, {
         ready: Promise.resolve(),
+        subscribe: () => {},
+        closed: Promise.resolve(),
         release: async () => {},
       }),
     listAgentQueue: async () => ({ items: [] }),
@@ -1334,16 +1355,17 @@ for (const phase of ["after", "accept"]) {
         assert.ok(!events.some((e) => e.state === "ready"));
       } else {
         assert.ok(await c.request("a", api));
+        await delivered();
         const card = events.at(-1)!;
         assert.ok(card.state === "ready");
         state.agent = changed;
         assert.equal(await c.claim(card, "consumed", api), false);
-        assert.equal(state.refreshes, 1);
+        assert.equal(state.refreshes, 3);
       }
       assert.equal(state.after, 1);
       assert.equal(events.at(-1)?.state, "cleared");
       assert.equal(events.at(-1)?.epoch, 1);
-      assert.equal(state.refs, 1);
+      assert.equal(state.refs, phase === "after" ? 2 : 4);
     });
   }
 }
@@ -1353,6 +1375,7 @@ test("SDK claim refresh serializes accepts and cannot consume a replaced card", 
   t.after(dispose);
   for (const replace of [true, false]) {
     assert.ok(await c.request("a", api));
+    await delivered();
     const card = events.at(-1)!;
     assert.ok(card.state === "ready");
     const first = c.claim(card, "consumed", api);
@@ -1361,8 +1384,8 @@ test("SDK claim refresh serializes accepts and cannot consume a replaced card", 
     assert.deepEqual(await Promise.all([first, duplicate]), [!replace, false]);
     assert.equal(events.at(-1)?.state, replace ? "cleared" : "consumed");
   }
-  assert.equal(state.refreshes, 2);
-  assert.equal(state.refs, 1);
+  assert.equal(state.refreshes, 6);
+  assert.equal(state.refs, 7);
 });
 
 test("free extraction and off never dispatch a paid manual fallback", async (t) => {
@@ -1430,7 +1453,7 @@ test("live model overrides saved defaults and still invalidates on a runtime cha
   }
   first.agent.model = "default";
   first.entries[1].item.text = "Done.";
-  const client = { ...observed, ...routes({ claude: {} }) };
+  const client = { ...observed, ...routes({ claude: {} }), agents: observed.agents };
   const events: SuggestionWatchEvent[] = [];
   const c = new Coordinator(settings, [fake(3, async ({ route }) => {
     assert.equal(route?.model, runtime.model);
@@ -1675,8 +1698,10 @@ test("focus lost during route lookup resumes exactly once and replays a legacy r
   let calls = 0;
   const { c, events } = setup(fake(3, async () => { calls++; return null; }));
   t.after(() => c.dispose());
+  let interrupted = false;
   const slow = { ...api, config: { get: async () => {
-    c.presence("a", "v", 0, api);
+    if (!interrupted) c.presence("a", "v", 0, api);
+    interrupted = true;
     return api.config.get();
   } } } as Api;
   c.after("a", "sample", slow);
@@ -1834,10 +1859,10 @@ for (const mode of ["release", "grace"]) {
       disconnect();
       await sleep(1550);
     } else c.release("a", "v");
-    c.watch("a", "v", async () => {}, api, 180000);
-    c.presence("a", "v", 180000, api);
+    c.watch("a", "fresh", async () => {}, api, 180000);
+    c.presence("a", "fresh", 180000, api);
     await sleep(30);
-    c.presence("a", "v", 180000, api);
+    c.presence("a", "fresh", 180000, api);
     await sleep(25);
     assert.equal(calls, 1);
   });
@@ -1894,7 +1919,8 @@ for (const mode of ["connected", "release", "delay", "eviction", "local"]) {
     old?.();
     await sleep(120);
     assert.equal(calls, 0);
-    assert.ok(c.presence("a", "v", 180000, api));
+    if (mode === "release") watch("fresh");
+    assert.ok(c.presence("a", mode === "release" ? "fresh" : "v", 180000, api));
     await sleep(40);
     assert.equal(calls, 1);
   });
@@ -1926,6 +1952,7 @@ for (const tier of [2, 3] as const) {
       c.watch("a", "v", async (e) => { events.push(e); }, api, undefined, undefined, 2);
       assert.ok(c.presence("a", "v", 180000, api));
       await c.request("a", api);
+      await delivered();
       const last = events.at(-1)!;
       if (allowed.has(text)) assert.ok(last.state === "ready" && last.tier === tier && last.text === text, text);
       else assert.ok(last.state === "skipped" && last.reason === "filtered", text);
@@ -1960,9 +1987,11 @@ test("viewer requests remain available after skip, dismissal and consumption", a
   assert.equal(events.at(-1)?.state, "idle");
   const request = () => c.request("a", api, "v", 180000);
   await request();
+  await delivered();
   assert.equal(events.at(-1)?.state, "skipped");
   for (const state of ["dismissed", "consumed"] as const) {
     await request();
+    await delivered();
     const event = events.at(-1)!;
     assert.ok(event.state === "ready");
     assert.ok(await c.claim(event, state));
@@ -2008,6 +2037,7 @@ for (const state of ["dismissed", "consumed", "cleared"] as const) {
     watch();
     const request = (id?: string) => c.request("a", api, "v", 180000, id);
     await request();
+    await delivered();
     const ready = events.at(-1)!;
     assert.ok(ready.state === "ready");
     if (state === "cleared") c.before("a");
@@ -2063,12 +2093,12 @@ test("unfocused release retires legacy packets until fresh sequence or watch", a
   assert.equal(c.presence("a", "v", 180000, api), false);
   assert.ok(c.release("a", "v", 2));
   assert.equal(c.presence("a", "v", 180000, api, false, 3), false);
-  watch();
-  assert.ok(c.presence("a", "v", 0, api));
-  assert.ok(c.presence("a", "v", 180000, api));
-  assert.ok(c.presence("a", "v", 0, api));
-  watch();
-  assert.ok(c.presence("a", "v", 180000, api));
+  watch("fresh");
+  assert.ok(c.presence("a", "fresh", 0, api));
+  assert.ok(c.presence("a", "fresh", 180000, api));
+  assert.ok(c.presence("a", "fresh", 0, api));
+  watch("fresh");
+  assert.ok(c.presence("a", "fresh", 180000, api));
 });
 
 for (const steering of [false, true])
@@ -2203,12 +2233,15 @@ for (const state of ["dismissed", "consumed"] as const) {
     assert.ok(c.presence("a", "b", 180000, api));
     assert.ok(c.unfocus("a", "v", undefined, api));
     assert.ok(await c.request("a", api, "b"));
+    await delivered();
     const ready = events.at(-1)!;
     assert.ok(ready.state === "ready");
     assert.equal(await c.request("a", api), false);
+    await delivered();
     assert.equal(events.at(-1), ready);
     assert.equal(await c.request("a", api, "v", undefined, ready.suggestionId, 1), false);
     assert.equal(await c.request("a", api, "b", 0, ready.suggestionId), false);
+    await delivered();
     assert.equal(events.at(-1), ready);
     assert.ok(await c.claim(ready, state));
     assert.equal(events.at(-1)?.state, state);
@@ -2225,6 +2258,7 @@ test("ineligible requests cannot preempt another viewer's completion debounce", 
   const before = events.length;
   assert.equal(await c.request("a", api, "b"), false);
   assert.equal(await c.request("a", api), false);
+  await delivered();
   assert.equal(events.length, before);
   t.mock.timers.tick(80);
   await new Promise(resolve => setImmediate(resolve));
@@ -2239,7 +2273,7 @@ test("anonymous requests cannot replace a running history read or revive a retir
   t.after(() => c.dispose());
   c.watch("a", "v", async event => { events.push(event); }, api);
   t.mock.timers.tick(15);
-  assert.equal(reads, 1);
+  assert.equal(reads, 0); // Awaiting the subscription ACL check.
   assert.equal(await c.request("a", api), false);
   await new Promise(resolve => setImmediate(resolve));
   const ready = events.at(-1)!;
@@ -2525,8 +2559,11 @@ test("refocusing during an in-flight completion read never bypasses onSwitch=fal
         t.mock.timers.tick(20);
         await flush();
       }
-      if (sameViewerReconnect) assert.ok(c.watch("a", "v", async () => {}, api, 0, 1));
-      c.presence("a", "v", 180000, api, false, 4);
+      if (sameViewerReconnect) {
+        assert.equal(c.watch("a", "v", async () => {}, api, 0, 1), false);
+        assert.ok(c.watch("a", "fresh", async () => {}, api, 0, 3));
+      }
+      c.presence("a", sameViewerReconnect ? "fresh" : "v", 180000, api, false, 4);
       for (let step = 0; step < 10; step++) {
         t.mock.timers.tick(25);
         await flush();
@@ -3513,7 +3550,7 @@ test("post-renewal early blur, unsequenced unfocus, and zero-lease invalid focus
       }
     }
 
-    // P2-2: unsequenced unfocus(undefined) on a sequenced watcher retires focusSeq=10
+    // Only an ordered unfocus can retire focusSeq=10.
     {
       let calls = 0;
       const c = new Coordinator(
@@ -3525,7 +3562,8 @@ test("post-renewal early blur, unsequenced unfocus, and zero-lease invalid focus
       c.watch("a", "v", async e => { latestTurnSeq = e.turnSeq; }, api, 0, 10);
       assert.ok(c.presence("a", "v", 180000, api, false, 11, undefined, 10));
       t.mock.timers.tick(10_000);
-      assert.ok(c.unfocus("a", "v", undefined, api));
+      assert.equal(c.unfocus("a", "v", undefined, api), false);
+      assert.ok(c.unfocus("a", "v", 12, api));
       c.before("a");
       c.after("a", "unseq-blur", api);
       t.mock.timers.tick(100);
@@ -3911,6 +3949,7 @@ test("delayed sub.ready blur retires focusSeq while asymmetric renewal delays pr
         resolveAdapter = resolve;
       }))],
       async () => ({ ...turn, turnId: "sample", answer: "Done." }),
+      api, false,
     );
     let latestTurnSeq = 0;
     const events: SuggestionWatchEvent[] = [];
@@ -3975,11 +4014,15 @@ test("mixed subscribers see compatible live and replay events without changing d
   };
   const old = subscribe("old"), current = subscribe("current", 2);
   assert.ok(await c.request("a", api, "current", 180000));
+  await delivered();
+  await delivered();
   const ready = current();
   assert.ok(ready?.state === "ready" && ready.text === text);
-  for (const event of [old(), subscribe("legacy", 1)()])
+  const legacy = subscribe("legacy", 1), replay = subscribe("replay", 2);
+  await delivered();
+  for (const event of [old(), legacy()])
     assert.ok(event?.state === "skipped" && event.reason === "filtered");
-  assert.equal(subscribe("replay", 2)(), ready);
+  assert.equal(replay(), ready);
   assert.equal(c.diagnostics.length, 0);
 });
 
@@ -4169,4 +4212,343 @@ test("readTurn and promptFor carry Japanese polite vs casual speech hints into T
     }),
     /casual Japanese \(タメ口/,
   );
+});
+
+function scopedApi(refresh: () => Promise<unknown>, subscriptions?: string[]): Api {
+  return { ...api, agents: { ref: () => ({
+    refresh,
+    subscribe: () => {
+      subscriptions?.push("start");
+      return () => { subscriptions?.push("stop"); };
+    },
+    timeline: { subscribe: () => Object.assign(() => {}, { ready: Promise.resolve() }) },
+  }) } } as unknown as Api;
+}
+const allowed = async () => ({ agent: { id: "a" } });
+
+test("aborting a watch fails closed when the next observer API is disposed", async t => {
+  const c = new Coordinator(settings, [], async () => turn, undefined, true);
+  t.after(() => c.dispose());
+  const abort = new AbortController();
+  let timelineStops = 0;
+  const disposed = { agents: { ref: () => ({
+    refresh: allowed,
+    timeline: { subscribe: () => Object.assign(() => { timelineStops++; }, { ready: Promise.resolve() }) },
+    subscribe: () => { throw new Error("Paseo API is disposed"); },
+  }) } } as unknown as Api;
+  c.watch("a", "first", async () => {}, scopedApi(allowed), 0, 1, 2, "owner", abort.signal);
+  c.watch("a", "second", async () => {}, disposed, 0, 1, 2, "owner");
+  abort.abort();
+  await new Promise<void>(resolve => setImmediate(resolve));
+  const session = c["get"]("a");
+  assert.equal(session.observationFailed, true);
+  assert.equal(session.stopObserving, undefined);
+  assert.equal(session.observeOwner, undefined);
+  assert.equal(session.currentIdentity, undefined);
+  assert.equal(session.observationReady, undefined);
+  assert.equal(timelineStops, 1);
+});
+
+test("observation transfers immediately, stale read is discarded and RPC APIs never own a read", async t => {
+  const logs: string[][] = [[], []];
+  const a = scopedApi(allowed, logs[0]), b = scopedApi(allowed, logs[1]);
+  const dead = scopedApi(async () => { throw Error("disposed"); });
+  const reads: Api[] = [];
+  const events: SuggestionWatchEvent[] = [];
+  let release!: () => void;
+  const c = new Coordinator(settings, [], async source => {
+    reads.push(source);
+    if (source === a) await new Promise<void>(done => { release = done; });
+    return turn;
+  }, undefined, true);
+  t.after(() => c.dispose());
+  const abort = new AbortController();
+  c.watch("a", "first", async () => {}, a, 0, 1, 2, "owner", abort.signal);
+  const stop = c.watch("a", "second", async e => { events.push(e); }, b, 0, 1, 2, "owner");
+  assert.ok(stop);
+  c.presence("a", "second", 180000, dead, false, 2, undefined, undefined, "owner");
+  await sleep(20);
+  assert.deepEqual(reads, [a]);
+  abort.abort();
+  assert.deepEqual(logs, [["start", "stop"], ["start"]]);
+  release();
+  await sleep(25);
+  assert.deepEqual(reads, [a, b]);
+  assert.equal(events.filter(e => e.state === "ready").length, 1);
+  stop();
+  assert.deepEqual(logs[1], ["start", "stop"]);
+  c.watch("a", "third", async e => { events.push(e); }, b, 0, 1, 2, "owner");
+  assert.equal(events.at(-1)?.state, "cleared");
+  assert.ok(await c.request("a", dead, "third", 180000, undefined, 2, "owner"));
+  assert.equal(reads.at(-1), b);
+});
+
+test("ready replay and fanout are checked per viewer and cannot overtake a clear", async t => {
+  const c = new Coordinator(settings, [], async () => turn, api, true);
+  t.after(() => c.dispose());
+  const events: SuggestionWatchEvent[] = [], blocked: SuggestionWatchEvent[] = [];
+  const denied = scopedApi(async () => null);
+  const push = async (e: SuggestionWatchEvent) => { blocked.push(e); };
+  c.watch("a", "ok", async e => { events.push(e); }, api, 0, 1, 2, "one");
+  c.watch("a", "bad", push, denied, 0, 1, 2, "two");
+  await sleep(35);
+  const card = events.at(-1)!;
+  assert.ok(card.state === "ready" && card.tier === 1);
+  assert.equal(c.presence("a", "bad", 100, api, false, 2, undefined, undefined, "two"), false);
+  assert.equal(await c.claim(card, "dismissed", denied), false);
+  const pending = scopedApi(async () => ({ agent: { id: "a", nextTurnPending: true } }));
+  assert.equal(await c.claim(card, "consumed", pending), false);
+  assert.equal(events.at(-1), card);
+  let finish!: (value: unknown) => void;
+  const slow = scopedApi(() => new Promise(resolve => { finish = resolve; }));
+  c.watch("a", "late", push, slow, 0, 1, 2, "three");
+  c.before("a");
+  finish(await allowed());
+  await delivered();
+  assert.ok(!blocked.some(e => e.state === "ready"));
+  assert.equal(blocked.at(-1)?.state, "cleared");
+});
+
+test("legacy and scoped hosts accept legacy and v2 clients with matching ownership only", async t => {
+  const { callerKey } = await import("../index.server.ts");
+  const { verifyAgentAccess } = await import("../server/coordinator.ts");
+  const owner = { account: { id: " user " }, origin: { sessionId: " s " } };
+  assert.equal(callerKey(owner, true), JSON.stringify(["user", "s"]));
+  assert.equal(callerKey({}, false), undefined);
+  for (const context of [{ account: owner.account }, { origin: owner.origin },
+    { ...owner, account: { id: "  " } }, { ...owner, origin: { sessionId: " " } }])
+    for (const scoped of [false, true]) assert.throws(() => callerKey(context, scoped), { code: "access_denied" });
+  assert.throws(() => callerKey({}, true), { code: "access_denied" });
+  assert.throws(() => callerKey({}, true, true), { code: "access_denied" });
+  assert.ok(callerKey({ account: owner.account }, true, true));
+  for (const refresh of [async () => null, async () => ({ agent: { id: "b" } }), async () => { throw Error(); }])
+    assert.equal(await verifyAgentAccess(scopedApi(refresh), "a"), false);
+  const abort = new AbortController();
+  assert.equal(await verifyAgentAccess(scopedApi(async () => { abort.abort(); return allowed(); }), "a", abort.signal), false);
+  for (const scoped of [false, true]) for (const modern of [false, true]) {
+    const c = new Coordinator(settings, [], async () => turn, scoped ? api : undefined, scoped);
+    t.after(() => c.dispose());
+    const key = callerKey(scoped ? owner : {}, scoped);
+    const seq = modern ? 1 : undefined;
+    const events: SuggestionWatchEvent[] = [];
+    assert.ok(c.watch("a", "v", async e => { events.push(e); }, api, 0, 1, modern ? 2 : 1, key));
+    if (scoped) assert.equal(await c.request("a", api), false);
+    for (const [who, watch] of [["other", 1], [key, 2]] as const) {
+      assert.equal(c.presence("a", "v", 100, api, false, 2, undefined, undefined, who, watch), false);
+      assert.equal(c.unfocus("a", "v", 2, api, false, who, watch), false);
+      assert.equal(c.release("a", "v", 2, who, watch), false);
+      assert.equal(await c.request("a", api, "v", 100, undefined, 2, who, watch), false);
+    }
+    assert.equal(c.release("a", "v", undefined, key, seq), false);
+    assert.ok(c.presence("a", "v", 1000, api, false, 2, undefined, undefined, key, seq));
+    assert.ok(await c.request("a", api, "v", 1000, undefined, 3, key, seq));
+    await delivered();
+    assert.equal(events.at(-1)?.state, "ready");
+    assert.ok(c.release("a", "v", 4, key, seq));
+  }
+});
+
+test("retirement survives session close and 10,001 different viewer bases", async t => {
+  const c = new Coordinator(settings);
+  t.after(() => c.dispose());
+  const watch = (id: string) => c.watch("a", id, async () => {}, api, 0, 1);
+  for (const id of ["opaque", ...Array.from({ length: 10001 }, (_, i) => "base" + i + "-2")]) {
+    assert.ok(watch(id));
+    assert.ok(c.release("a", id, 2));
+  }
+  c.close("a");
+  for (const id of ["opaque", "base0-1", "base0-2"]) assert.equal(watch(id), false);
+  assert.ok(watch("base0-3"));
+});
+
+test("pending turns block history, image-only messages retain boundaries and tone follows the last author", async t => {
+  const { state, second, api } = history();
+  Object.assign(second.agent, { nextTurnPending: true });
+  assert.equal(await readTurn(api, "a", null), null);
+  const c = new Coordinator(settings);
+  t.after(() => c.dispose());
+  c.watch("a", "v", async () => {}, api);
+  assert.equal(await c.request("a", api), false);
+  assert.equal(c.diagnostics[0].reason, "busy");
+  Object.assign(second.agent, { nextTurnPending: false });
+  const user = (messageId: string, text: string, accountId?: string) => ({
+    ...second.entries[0], item: { type: "user_message", messageId, text, author: accountId ? { accountId } : undefined },
+  });
+  const image = user("image", " ");
+  state.head = async () => ({ ...second, hasOlder: false, hasNewer: true, entries: Array(10).fill(image) });
+  second.entries.splice(0, 1, image, user("a", "ㅇㅇ 해줘", "one"), user("anon", "ㅇㅋ"), user("b", "검토해 주세요", "two"));
+  const result = await readTurn(api, "a", null);
+  assert.ok(result && result !== "invalidated");
+  assert.equal(result.firstGoal, null);
+  assert.equal(result.tailUserId, "image");
+  assert.deepEqual(result.userMessageIds, ["a", "anon", "b"]);
+  assert.deepEqual(result.users, ["ㅇㅇ 해줘", "ㅇㅋ", "검토해 주세요"]);
+  assert.equal(result.tone, "formal");
+  assert.equal(result.shorthand, undefined);
+  second.entries.push(image);
+  assert.equal(await readTurn(api, "a", null), null);
+});
+
+for (const tier of [2, 3] as const)
+test("Tier " + tier + " rechecks revoked access, pending turns and cancellation at dispatch", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "nt-check-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  for (const failure of ["revoked", "cancelled", "pending", "after-await"]) {
+    let calls = 0, preparing = false;
+    const caller = scopedApi(async () => {
+      if (!preparing) return allowed();
+      if (failure === "revoked") return null;
+      if (failure === "cancelled") c.before("a");
+      return { agent: { id: "a", nextTurnPending: failure === "pending" } };
+    });
+    const adapter = tier === 2 ? inSessionBridge(() => ({
+      has: () => true, predict: async () => { calls++; throw Error(); },
+    }) as unknown as Bridge) : helper("codex", dir, {
+      spawnProcess() { calls++; throw Error(); }, async terminateProcess() {},
+    }, async (_, __, run) => run([], "", async () => null));
+    const predict = adapter.predict;
+    adapter.predict = async input => {
+      preparing = true;
+      if (failure === "after-await") {
+        input.canStart = async () => {
+          await Promise.resolve();
+          c.before("a");
+          return true;
+        };
+      }
+      return predict(input);
+    };
+    const c = new Coordinator(settings, [adapter], async () => ({ ...turn, answer: "Done." }), api, true);
+    c.watch("a", "v", async () => {}, caller, 0, 1, 2, "owner");
+    assert.equal(await c.request("a", api, "v", 10000, undefined, 2, "owner", 1), false);
+    assert.ok(preparing);
+    assert.equal(calls, 0);
+    await c.dispose();
+  }
+});
+
+test("legacy shared API keeps another viewer's paid prediction alive", async t => {
+  const log: string[] = [];
+  const shared = scopedApi(allowed, log);
+  const events: SuggestionWatchEvent[] = [];
+  let finish!: (text: string) => void;
+  let signal!: AbortSignal;
+  const c = new Coordinator(settings, [fake(3, async input => {
+    signal = input.signal;
+    return new Promise<string>(done => { finish = done; });
+  })], async () => ({ ...turn, answer: "Done." }));
+  t.after(() => c.dispose());
+  const leave = c.watch("a", "A", async () => {}, shared);
+  c.watch("a", "B", async e => { events.push(e); }, shared);
+  const pending = c.request("a", shared, "B", 180000);
+  await delivered();
+  leave();
+  finish("Please check the tests.");
+  assert.equal(signal.aborted, false);
+  assert.ok(await pending);
+  await delivered();
+  assert.equal(events.at(-1)?.state, "ready");
+  assert.deepEqual(log, ["start"]);
+});
+
+test("legacy shared API replays ready after 100ms and expires after the last grace", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const log: string[] = [];
+  const shared = scopedApi(allowed, log);
+  const events: SuggestionWatchEvent[] = [];
+  const c = new Coordinator(settings, [], async () => turn);
+  t.after(() => c.dispose());
+  const watch = (id: string) => c.watch("a", id, async e => { events.push(e); }, shared);
+  const leave = watch("legacy-1");
+  assert.ok(await c.request("a", shared));
+  await delivered();
+  const ready = events.at(-1);
+  assert.equal(ready?.state, "ready");
+  leave();
+  t.mock.timers.tick(100);
+  events.length = 0;
+  const again = watch("legacy-2");
+  await delivered();
+  assert.deepEqual(events, [ready]);
+  t.mock.timers.tick(1400);
+  assert.deepEqual(log, ["start"]);
+  again();
+  t.mock.timers.tick(1499);
+  assert.deepEqual(log, ["start"]);
+  t.mock.timers.tick(1);
+  assert.deepEqual(log, ["start", "stop"]);
+  watch("legacy-3");
+  await delivered();
+  assert.equal(events.at(-1)?.state, "cleared");
+});
+
+test("temporary refresh failure suppresses replay but preserves access on the next turn", async t => {
+  const c = new Coordinator(settings, [], async () => turn, api, true);
+  t.after(() => c.dispose());
+  const events: SuggestionWatchEvent[] = [];
+  c.watch("a", "source", async () => {}, api, 0, 1, 2, "one");
+  assert.ok(await c.request("a", api, "source", 1000, undefined, 2, "one"));
+  let failed = false;
+  const viewer = scopedApi(async () => {
+    if (!failed) { failed = true; throw Error("network timeout"); }
+    return allowed();
+  });
+  c.watch("a", "viewer", async e => { events.push(e); }, viewer, 0, 1, 2, "two");
+  await delivered();
+  assert.ok(failed);
+  assert.equal(events.length, 0);
+  c.before("a");
+  assert.ok(await c.request("a", api, "viewer", 1000, undefined, 2, "two"));
+  await delivered();
+  assert.equal(events.at(-1)?.state, "ready");
+});
+
+test("Tier 1 with 160ms refresh runs one pre-read check inside 300ms and checks delivery separately", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  const events: SuggestionWatchEvent[] = [];
+  const starts: number[] = [];
+  const viewer = scopedApi(async () => {
+    starts.push(Date.now());
+    await new Promise(resolve => setTimeout(resolve, 160));
+    return allowed();
+  });
+  const c = new Coordinator(settings, [], async () => turn);
+  t.after(() => c.dispose());
+  c.watch("a", "v", async e => { events.push(e); }, viewer);
+  for (const ms of [15, 160, 140, 20]) {
+    t.mock.timers.tick(ms);
+    await delivered();
+  }
+  assert.deepEqual(starts, [1015, 1175]);
+  assert.deepEqual(c.diagnostics, []);
+  assert.equal(events.at(-1)?.state, "ready");
+});
+
+test("paid authorization blocks a transient failure without retiring the viewer, but revokes on denial", async t => {
+  let checks = 0, calls = 0;
+  const viewer = scopedApi(async () => {
+    checks++;
+    if (checks === 2) throw Error("temporary transport failure");
+    return allowed();
+  });
+  const c = new Coordinator(settings, [fake(3, async () => {
+    calls++;
+    return "Please check the tests.";
+  })], async () => ({ ...turn, answer: "Done." }), api, true);
+  t.after(() => c.dispose());
+  c.watch("a", "v", async () => {}, viewer, 0, 1, 2, "owner");
+  assert.equal(await c.request("a", api, "v", 10000, undefined, 2, "owner"), false);
+  assert.equal(calls, 0);
+  c.before("a");
+  assert.ok(await c.request("a", api, "v", 10000, undefined, 3, "owner"));
+  assert.equal(calls, 1);
+  for (const [i, error] of [Error("permission denied"), Error("not found"), { code: "access_denied" }].entries()) {
+    const id = "denied" + i;
+    const denied = scopedApi(async () => { throw error; });
+    const received: SuggestionWatchEvent[] = [];
+    c.watch("a", id, async e => { received.push(e); }, denied, 0, 1, 2, "other");
+    await delivered();
+    assert.deepEqual(received, []);
+    assert.equal(c.presence("a", id, 1000, api, false, 2, undefined, undefined, "other"), false);
+  }
 });

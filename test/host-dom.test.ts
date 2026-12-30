@@ -5,6 +5,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {
   registerHost,
+  prepareAccept,
   onUserActivity,
   isWeb,
   watchMount,
@@ -29,6 +30,10 @@ class Observer {
 const flush = () => new Promise((resolve) => setTimeout(resolve, 8));
 
 class NodeStub {
+  textContent = "";
+  contains(other: NodeStub): boolean {
+    return other === this || this.children.some(child => child.contains(other));
+  }
   writes = 0;
   isConnected = true;
   clientHeight = 20;
@@ -127,7 +132,7 @@ class NodeStub {
 const slot = Symbol.for("paseo.next-turn.dom-coordinator");
 const globals = globalThis as Record<PropertyKey, unknown>;
 const location = { workspaceId: "w", paneId: "1", tabId: "agent_a" };
-function setup(t: test.TestContext, original: string | null = "Message") {
+function setup(t: test.TestContext, original: string | null = "Message", init?: (doc: NodeStub) => void) {
   const tree = new NodeStub();
   const pane = tree.add("workspace-pane-1");
   const tab = pane.add("workspace-tab-agent_a", { "aria-selected": "true" });
@@ -192,6 +197,7 @@ function setup(t: test.TestContext, original: string | null = "Message") {
     addEventListener: (name: string, fn: () => void) => doc.addEventListener(name, fn, true),
     removeEventListener: (name: string, fn: () => void) => doc.removeEventListener(name, fn, true),
   };
+  init?.(doc);
   const dispose = registerHost(host);
   t.after(() => {
     dispose();
@@ -1108,3 +1114,239 @@ test("a stale Tab callback cannot authorize a new generation on the same node", 
   assert.equal(input.attrs.placeholder, state.text);
   stop();
 });
+
+function tiptap(env: ReturnType<typeof setup>) {
+  const { input, sync } = env;
+  input.tagName = "DIV";
+  delete input.attrs["data-composer-input"];
+  Object.assign(input.attrs, {
+    "data-prompt-editor": "", "data-empty": "", contenteditable: "true", "aria-placeholder": "Ask",
+  });
+  const child = input.add("paragraph");
+  const selection = { isCollapsed: true, rangeCount: 1, anchorNode: child };
+  Object.assign(globals.window as object, { getSelection: () => selection });
+  sync();
+  return { child, selection };
+}
+
+test("Tiptap binds the right attribute, guards child selections and restores on input and replacement", t => {
+  const env = setup(t);
+  const { input, doc, key, emit, sync, dispose } = env;
+  const { child, selection } = tiptap(env);
+  assert.equal(input.attrs.placeholder, "Message");
+  assert.equal(input.attrs["aria-placeholder"], "Continue");
+  doc.activeElement = child;
+  key({ target: child }, "accept");
+  selection.isCollapsed = false;
+  key({ target: child });
+  selection.isCollapsed = true;
+  selection.rangeCount = 0;
+  key({ target: child });
+  selection.rangeCount = 1;
+  selection.anchorNode = env.tab;
+  key({ target: child });
+  emit("compositionstart", { target: { parentElement: child } });
+  assert.equal(input.attrs["aria-placeholder"], "Ask");
+  emit("compositionend", { target: child });
+  for (const text of [" ", "\u00a0", "\n", "draft"]) {
+    input.textContent = text;
+    sync();
+    assert.equal(input.attrs["aria-placeholder"], "Ask");
+    assert.equal(prepareAccept(env.state), undefined);
+  }
+  input.textContent = "";
+  for (const attr of ["aria-readonly", "aria-disabled", "contenteditable", "data-empty"]) {
+    const old = input.attrs[attr];
+    input.attrs[attr] = attr.startsWith("aria") ? "true" : "false";
+    sync();
+    assert.equal(prepareAccept(env.state), undefined);
+    if (old === undefined) delete input.attrs[attr];
+    else input.attrs[attr] = old;
+  }
+  child.attrs["data-token-source"] = "";
+  sync();
+  assert.equal(prepareAccept(env.state), undefined);
+  delete child.attrs["data-token-source"];
+  sync();
+  assert.equal(input.attrs["aria-placeholder"], "Continue");
+  input.tagName = "TEXTAREA";
+  input.attrs["data-composer-input"] = "";
+  delete input.attrs["data-prompt-editor"];
+  sync();
+  assert.equal(input.attrs["aria-placeholder"], "Ask");
+  assert.equal(input.attrs.placeholder, "Continue");
+  dispose();
+  assert.equal(input.attrs.placeholder, "Message");
+});
+
+test("Tiptap yields to three host rewrites and detects subtree edits", async t => {
+  const env = setup(t);
+  const { input, inline } = env;
+  tiptap(env);
+  input.textContent = "draft";
+  input.change();
+  await flush();
+  assert.equal(input.attrs["aria-placeholder"], "Ask");
+  input.textContent = "";
+  env.sync();
+  for (let i = 1; i <= 3; i++) {
+    input.setAttribute("aria-placeholder", "host" + i);
+    await flush();
+    assert.equal(inline(), i < 3);
+  }
+  assert.equal(input.attrs["aria-placeholder"], "host3");
+});
+
+test("Tiptap measures pseudo text, removes probes on exceptions and remeasures after font loads", async t => {
+  let height = 30, created = 0, removed = 0, fail = false;
+  let load: (() => void) | undefined;
+  let resolve!: () => void;
+  const ready = new Promise<void>(done => { resolve = done; });
+  const env = setup(t, null, doc => Object.assign(doc, {
+    fonts: { ready, addEventListener: (_: string, cb: () => void) => { load = cb; },
+      removeEventListener: () => { load = undefined; } },
+    body: { appendChild(probe: NodeStub) {
+      assert.equal(probe.textContent, "Continue");
+      assert.equal(probe.attrs["aria-hidden"], "true");
+      if (fail) throw Error("measurement failed");
+    } },
+    createElement() {
+      created++;
+      return Object.assign(new NodeStub(), { scrollHeight: height, remove: () => removed++ });
+    },
+  }));
+  tiptap(env);
+  assert.equal(env.inline(), false);
+  env.sync();
+  assert.equal(created, 1);
+  height = 20;
+  resolve();
+  await flush();
+  assert.ok(env.inline());
+  fail = true;
+  env.sync();
+  assert.equal(env.inline(), false);
+  fail = false;
+  load!();
+  await flush();
+  assert.ok(env.inline());
+  env.input.clientWidth = 0;
+  env.sync();
+  assert.equal(env.inline(), false);
+  assert.equal(created, removed);
+  env.dispose();
+  assert.equal(load, undefined);
+});
+
+test("unknown editor permits only a continuous explicit claim in the same scope", t => {
+  const env = setup(t);
+  const { input, state, doc, emit, key, box, pane } = env;
+  delete input.attrs["data-composer-input"];
+  env.sync();
+  key();
+  const verify = () => prepareAccept(state)!;
+  assert.ok(verify()());
+  const old = verify();
+  input.attrs["data-composer-input"] = "";
+  assert.equal(old(), false);
+  box.add("other", { "data-prompt-editor": "" });
+  assert.equal(prepareAccept(state), undefined);
+  box.children.pop();
+  delete input.attrs["data-composer-input"];
+  const roundtrip = verify();
+  emit("focusin", { target: env.tab });
+  emit("focusin");
+  assert.equal(roundtrip(), false);
+  const button = box.add("button");
+  doc.activeElement = button;
+  const consumed = verify();
+  Object.assign(doc, { body: doc });
+  doc.activeElement = doc;
+  button.isConnected = false;
+  assert.ok(consumed());
+  for (const id of ["composer-attachment-tray", "composer-fullscreen", "modal"]) {
+    const check = verify();
+    doc.add(id, id === "modal" ? { role: "dialog" } : {});
+    assert.equal(prepareAccept(state), undefined);
+    assert.equal(check(), false);
+    doc.children.pop();
+  }
+  const replaced = verify();
+  pane.style.display = "none";
+  doc.add("workspace-pane-1").add("workspace-tab-agent_a", { "aria-selected": "true" });
+  assert.equal(replaced(), false);
+});
+
+test("compact unknown editor rejects hidden, disabled and multiple fields and intervening edits", t => {
+  const { input, box, tab, track, emit, state } = setup(t);
+  tab.style.display = track.style.display = "none";
+  delete input.attrs["data-composer-input"];
+  const verify = prepareAccept(state);
+  assert.ok(verify?.());
+  emit("beforeinput");
+  assert.equal(verify?.(), false);
+  input.disabled = true;
+  assert.equal(prepareAccept(state), undefined);
+  input.disabled = false;
+  input.readOnly = true;
+  assert.equal(prepareAccept(state), undefined);
+  input.readOnly = false;
+  input.style.display = "none";
+  assert.equal(prepareAccept(state), undefined);
+  input.style.display = "block";
+  box.add("extra", { role: "textbox" });
+  assert.equal(prepareAccept(state), undefined);
+});
+
+for (const editor of ["Tiptap", "textarea", "unknown_zero"]) {
+  for (const strip of ["hidden", "absent"]) {
+    for (const route of ["card", "action"]) {
+      test(`compact web: ${editor} with ${strip} tabs accepts only via explicit ${route}`, async t => {
+        const f = claimFixture(t, "idle");
+        Object.assign(globals.window as object, { innerWidth: 340 });
+        if (strip === "hidden") f.tab.style.display = "none";
+        else f.pane.children = f.pane.children.filter(child => child !== f.tab);
+        if (editor === "Tiptap") tiptap(f);
+        if (editor === "unknown_zero") delete f.input.attrs["data-composer-input"];
+        f.emit("visibilitychange");
+        assert.equal(f.store.isInline("a"), false);
+        assert.equal(f.input.attrs.placeholder, "Message");
+        if (editor === "Tiptap") assert.equal(f.input.attrs["aria-placeholder"], "Ask");
+        assert.equal(f.press(), false);
+        if (route === "card") f.doc.activeElement = f.pane.add("accept", { role: "button" });
+        void f.store.run(f.client, "a", "accept", route === "card" ? f.event : undefined);
+        f.consume();
+        assert.deepEqual(await f.finish(), ["Continue"]);
+      });
+    }
+  }
+
+  test(`compact web: ${editor} rejects visible unselected tabs and unpaired tracks before and after RPC`, t => {
+    const f = setup(t);
+    if (editor === "Tiptap") tiptap(f);
+    if (editor === "unknown_zero") delete f.input.attrs["data-composer-input"];
+    f.tab.style.display = "none";
+    const claim = () => prepareAccept(f.state);
+    const beforeTab = claim();
+    assert.ok(beforeTab?.());
+    f.tab.attrs["aria-selected"] = "false";
+    f.tab.style.display = "block";
+    assert.equal(claim(), undefined);
+    assert.equal(beforeTab?.(), false);
+    f.track.style.display = "none";
+    assert.equal(claim(), undefined);
+    f.tab.style.display = "none";
+    f.track.style.display = "block";
+    const beforeMove = claim();
+    assert.ok(beforeMove?.());
+    f.panel.children = [f.box];
+    f.track.parent = f.pane;
+    f.pane.children.push(f.track);
+    assert.equal(claim(), undefined);
+    assert.equal(beforeMove?.(), false);
+    if (editor === "unknown_zero") {
+      f.panel.children = [];
+      assert.equal(claim(), undefined);
+    }
+  });
+}

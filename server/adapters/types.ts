@@ -8,6 +8,7 @@ export type Turn = {
   shorthand?: boolean;
   answer: string;
   users: string[];
+  tailUserId?: string;
   userMessageIds?: string[];
   firstUserMessageId?: string;
   firstGoal?: Goal | null;
@@ -21,7 +22,7 @@ export type Turn = {
   turnId: string | null;
 };
 export type PredictionInput = Turn & {
-  canStart?: () => boolean;
+  canStart?: () => boolean | Promise<boolean>;
   signal: AbortSignal;
   deadline: number;
   language: Language | "auto";

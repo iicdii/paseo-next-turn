@@ -1,21 +1,33 @@
 # 아키텍처
 
-이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `v0.1.4`)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
+이 문서는 `paseo-next-turn`(플러그인 ID `next-turn`, 표시 이름 `Next Turn`, 현재 버전 `v0.1.5`)의 제품 경계, 라우트 해석, 3-Tier 하네스 예측 어댑터, 비영구 관심 구독 프로토콜, 클라이언트 UX 및 DOM 경계, 문맥 선별과 다국어 설계, Step 1 실측 결과 및 출시 검증 기준의 정본을 정의한다. 주요 설계 결정과 변경 의도는 [문서 안내](README.md)의 ADR 및 CIR 목록에 기록한다.
 
 ## 1. 제품 경계와 핵심 원칙
 
 ### 대상 환경과 버전 가드
 
-- 패키지 이름: `paseo-next-turn` (`v0.1.4`)
+- 패키지 이름: `paseo-next-turn` (`v0.1.5`)
 - 플러그인 ID: `next-turn`
 - 최소 Paseo 버전: `>=0.21.5` (`agent.open.before`의 `PluginLaunchWrap`, `paseo.providers.snapshot()`, `paseo.config.get()`, `addChatFooterItem`, `addComposerPillItem`, `defineSubscription`, `defineTranslations`, `useComposers`, `addAction`, `addKeybinding`, `addCommandCenterItem` 계약 기준)
 - 방어적 런타임 가드: 모바일 앱 배포 지연이나 구버전 클라이언트 접속에 대비해 `index.client.tsx` 진입부에서 `if (!client.addChatFooterItem) return () => {};`로 기여 API 존재 여부를 먼저 확인한다.
 - 런타임 `dependencies`: `0`개 유지 (`@getpaseo/plugin`, `zod`, TypeScript 및 테스트 의존성은 모두 `devDependencies`에 두어 잠금 파일 충돌 없이 설치되게 유지)
 - 아이콘 에셋 동기화: `assets/icon.png`, `assets/icon.svg`, `assets/glyph.svg`가 패키지에 포함된다. 클라이언트 번들은 `client/`와 `shared/` 밖의 파일을 직접 가져올 수 없으므로 `client/icons.ts`에 글리프 벡터 상수를 두고, `test/icons.test.ts`에서 `assets/glyph.svg`와 `client/icons.ts`의 SVG 문자열 일치를 검증한다.
 
+### Paseo 0.23.0–0.23.2 호환 경계 ([CIR-008](cir/CIR-008-paseo-023-composer-security-and-multi-account-compatibility.md))
+
+- 개발 SDK는 `@getpaseo/plugin@0.23.2`다. 구버전에서는 선택 필드가 없어도 동작한다. 브리지와 헬퍼는 `server.dataDir`을 우선하고, 없으면 공백을 제거한 `PASEO_HOME` 또는 기본 홈 아래 `data/next-turn`을 쓴다. 최종 경로가 절대 경로일 때만 시작한다. 기존 데이터는 그대로 두고 원장 자동 회수는 실행하지 않는다. 원장 검사기는 실행·저장·이전 세션 ID를 모두 수집하고 잘린 목록, 잘못된 커서, 취소를 거부한다.
+- 제안 구독과 조작에는 `workspace.write` 또는 `daemon.manage`가 필요하고 진단은 `daemon.manage`로 한정한다. 관리 권한이 있어도 채팅 접근을 확인한다. 범위가 지정된 호스트에서는 계정과 연결 세션으로 구독 소유권을 확인하며 익명 수동 요청을 거부한다. 공유 초안 수락·닫기는 계정과 채팅 접근이 필요하다. 해제만 자기 구독과 유효한 순번으로 허용한다.
+- Paseo 0.21.5–0.22.4에서는 구독들이 같은 플러그인 API 객체를 공유한다. 관찰 소유자가 나가면 같은 객체를 쓰는 다른 구독에 소유권만 넘겨 관찰 세대와 진행 중인 유료 작업을 유지한다. 마지막 연결이 끊겨도 1.5초 동안 관찰과 준비된 제안을 유지한다. 이때 새 뷰어 ID로 재연결하면 기존 관찰을 이어받고 접근 확인 후 제안을 재생한다. 유예가 모두 끝나거나 마지막 구독을 명시적으로 해제하면 관찰을 중단하고 작업과 캐시를 정리한다.
+- Paseo 0.23 이상에서는 데몬의 `server.paseo`로 관찰하고 호출자 범위 API로 각 구독의 접근을 검증한다. 데몬 API 없이 구독별 API를 쓸 때 다른 API 객체로 넘겨야 하면 즉시 관찰을 다시 연결하고 이전 세대의 결과를 버린다. 이때 마지막 활성 구독이 사라지면 유예 중에도 관찰을 중단하고 작업·목표·준비된 제안을 지운다. 일회성 RPC의 API는 관찰에 쓰지 않는다.
+- 무료 추출의 300ms 예산 안에서는 대화 읽기 직전에 한 번 접근을 확인한다. 초기 재생과 실시간 배달 모두 제안 본문을 보내기 전에 구독자별 접근 및 최신 이벤트를 다시 확인한다. 유료 경로 선택, 실행, 폴백, IPC 전송과 프로세스 시작 전에도 포커스와 접근을 재검증한다. 일시적 오류는 해당 배달이나 실행을 차단하고 다음 턴에 다시 검사한다. 권한 거절이나 에이전트 부재가 확인되면 해당 구독만 분리한다.
+- 클라이언트는 스토어별 ID에 증가하는 시도 번호를 붙인다. 서버는 기반 ID별 최대 은퇴 번호와 비표준 ID를 세션 종료 후에도 기억한다. `watchSeq`는 구독 시작 순번이며 제공되면 반드시 일치해야 한다. 개통 전 원격 종료는 준비 결과를 기다린다. 권한 거절은 종료하고 일반 실패는 1초 후 재시도한다. 기존 이벤트 뒤의 idle 또는 epoch·turnSeq 역행은 새 구독으로 복구한다.
+- 프로필 상속 전체와 전역 환경, 인증 방식, 비밀 상태, 로그인 명령을 공통 검사한다. 기본 프로필에도 표시되는 문자열 `managedDirPath`는 안내용이다. 실제 경로 선택은 `values.configDir`, `values.codexHome`과 상속 설정으로 판별한다. 미지 설정이나 계정 전환 키가 있으면 Tier 3를 막되 가능한 Codex Tier 2는 유지한다. 설정 조회가 불가능한 사용자 정의 프로필은 확인된 래핑 기능만 표시한다.
+- `nextTurnPending`은 읽기·유료 실행·수락을 막는다. 이미지 전용 발화는 턴과 캐시 경계에 남기고 텍스트 표본에서는 제외한다. 언어는 전체 텍스트와 답변으로 결정하고 말투와 축약어는 마지막 텍스트의 작성자 ID가 있으면 그 작성자로 제한한다.
+- Tiptap의 가상 요소는 동일한 폭·글꼴·줄바꿈의 숨긴 노드로 측정하고 즉시 제거한다. 글꼴 로드 후 다시 측정한다. 인라인과 Tab은 명확한 기본 입력창에만 적용한다. 인식한 입력이 0개이면 명시적 수락에 한해 같은 패널·범위와 포커스, 편집 이력, 차단 요소 부재를 재검증한다. DOM이 없는 GPUI에서는 기기별 Tab 설정을 보존하고 스위치를 숨긴다.
+
 ### 목표
 
-에이전트의 답변 턴이 정상 완료(`agent.turn.after`의 `outcome.kind === "completed"`)된 직후, 현재 대화 맥락과 최근 사용자 발화의 언어 및 말투(한국어와 일본어 존댓말·반말 포함)를 이어받아 다음에 보낼 만한 자연스러운 한 문장 초안 1개를 제안한다. Desktop과 Web에서는 단일 활성 입력창이 명확히 식별되고 문장이 잘리지 않을 때 빈 네이티브 입력창의 `placeholder`에 제안을 바로 표시하고(인라인 표시 중 하단 카드는 숨김), iOS와 Android 모바일 앱이나 긴 문장 잘림·복합 레이아웃 매칭 불일치 시에는 채팅 하단 턴 상태 바로 위에 줄바꿈을 허용하는 컴팩트 카드(`addChatFooterItem`)로 폴백한다. Desktop과 Web 빈 입력창의 `Tab` 키(현재 PC와 브라우저에서 기본 켜짐), 공식 수식키 단축키(`Mod+Alt+Enter`), 또는 모바일·폴백 카드 탭/클릭으로 컴포저 초안(`insertText`)에 넣는다.
+에이전트의 답변 턴이 정상 완료(`agent.turn.after`의 `outcome.kind === "completed"`)된 직후, 현재 대화 맥락과 최근 사용자 발화의 언어 및 말투(한국어와 일본어 존댓말·반말 포함)를 이어받아 다음에 보낼 만한 자연스러운 한 문장 초안 1개를 제안한다. Desktop과 Web에서는 단일 활성 입력창이 명확히 식별되고 문장이 잘리지 않을 때 기존 입력창의 `placeholder` 또는 Tiptap의 `aria-placeholder`에 제안을 바로 표시하고(인라인 표시 중 하단 카드는 숨김), iOS와 Android 모바일 앱이나 긴 문장 잘림·복합 레이아웃 매칭 불일치 시에는 채팅 하단 턴 상태 바로 위에 줄바꿈을 허용하는 컴팩트 카드(`addChatFooterItem`)로 폴백한다. Desktop과 Web 빈 입력창의 `Tab` 키(현재 PC와 브라우저에서 기본 켜짐), 공식 수식키 단축키(`Mod+Alt+Enter`), 또는 모바일·폴백 카드 탭/클릭으로 컴포저 초안(`insertText`)에 넣는다.
 
 ### 절대 하지 않는 일 (Hard Guardrails)
 
@@ -43,14 +55,15 @@ docs/
   README.md              문서 체계 안내 및 ADR·CIR 색인
   architecture.md        정본 아키텍처 사양서
   adr/                   아키텍처 결정 기록 (ADR-000 템플릿, ADR-001 ~ ADR-005; ADR-003은 ADR-005로 대체)
-  cir/                   변경 의도 기록 (CIR-000 템플릿, CIR-001 ~ CIR-007)
+  cir/                   변경 의도 기록 (CIR-000 템플릿, CIR-001 ~ CIR-008)
 paseo-plugin.json        매니페스트 (id "next-turn", Paseo >=0.21.5, 8개 비영어 번역)
-package.json             패키지 설정 (name "paseo-next-turn", v0.1.4, pnpm, dependencies 0개)
+package.json             패키지 설정 (name "paseo-next-turn", v0.1.5, pnpm, dependencies 0개)
 tsconfig.json            모바일 호환 컴파일러 설정 (lib ["ES2023"], "DOM" 미포함)
 OVERVIEW.md              레지스트리 상세 페이지 (OVERVIEW.ko.md, OVERVIEW.ja.md, OVERVIEW.zh-CN.md 문장 단위 동기화)
 index.client.tsx         클라이언트 엔트리 (API 가드, 폴백 푸터 카드, 비콘, 액션·단축키, 설정, Web 인라인 placeholder·Tab)
 index.server.ts          데몬 엔트리 (설정, agent.open/turn/close 훅, 브리지 IPC, suggestion.* RPC·구독)
 shared/
+  provider.ts            서버와 설정 화면의 프로필 상속 및 계정 격리 판별
   contracts.ts           설정 스키마, suggestion.watch 구독 및 suggestion.* RPC 계약
   context.ts             Tier 3 폴백용 4,000 코드 포인트 문맥 선별기, 최초 목표 캐시, 시크릿 스킵·마스킹
   extract.ts             Tier 1 로컬 후속 문장 추출기 (en, ko·ja 존댓말·반말 보존, zh-CN 지원)
@@ -174,9 +187,9 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
 - RPC(`defineRpc`):
   - `suggestion.accept` (입력 `{ agentId: string, epoch: number, suggestionId: string }`, 출력 `boolean`)
   - `suggestion.dismiss` (입력 `{ agentId: string, epoch: number, suggestionId: string }`, 출력 `boolean`)
-  - `suggestion.request` (입력 `{ agentId: string, viewerId?: string, seq?: number, leaseMs?: number, replaceSuggestionId?: string }`, 출력 `boolean`, 활성 `ready` 제안 교체 시 `replaceSuggestionId` 일치 필수, 수동 요청 마감 `12,000 ms`)
-  - `suggestion.release` (입력 `{ agentId: string, viewerId: string, seq?: number, reason: "typing" | "unfocused" | "hidden", expired?: boolean }`, 출력 `boolean`, `expired: true`는 기존 포커스 등록 이력이 있는 시청자의 3분 자연 만료만 구분)
-  - `suggestion.presence` (입력 `{ agentId: string, viewerId: string, seq?: number, focused: boolean, manual?: boolean, focusSeq?: number, turnSeq?: number, leaseMs: number }`, `leaseMs` 범위 `0..180000`, 출력 `boolean`)
+  - `suggestion.request` (입력 `{ agentId: string, viewerId?: string, seq?: number, watchSeq?: number, leaseMs?: number, replaceSuggestionId?: string }`, 출력 `boolean`, 활성 `ready` 제안 교체 시 `replaceSuggestionId` 일치 필수, 수동 요청 마감 `12,000 ms`)
+  - `suggestion.release` (입력 `{ agentId: string, viewerId: string, seq?: number, watchSeq?: number, reason: "typing" | "unfocused" | "hidden", expired?: boolean }`, 출력 `boolean`, `expired: true`는 기존 포커스 등록 이력이 있는 시청자의 3분 자연 만료만 구분)
+  - `suggestion.presence` (입력 `{ agentId: string, viewerId: string, seq?: number, watchSeq?: number, focused: boolean, manual?: boolean, focusSeq?: number, turnSeq?: number, leaseMs: number }`, `leaseMs` 범위 `0..180000`, 출력 `boolean`)
   - `suggestion.diagnostics` (입력 `{}`, 출력 `Array<{ at: number, provider?: string, reason: DiagnosticReason, tier?: 1 | 2 | 3, latencyMs?: number }>`, 최근 최대 10건; 구버전 클라이언트 스트림 호환을 위해 `SuggestionWatchEvent`의 `SkipReason`은 고정하고 진단 조회에서만 `local_only_provider`, `extract_only`, `history_only`, `unfocused`, `on_switch_disabled`를 포함한 `DiagnosticReason`을 사용하며 미지원 코드는 `"unavailable"`로 폴백)
 
 ### 3.2 구독 이벤트 스키마, 실시간 무효화, 원자적 소비
@@ -185,7 +198,7 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
 
 - 상태 종류: `"idle" | "cleared" | "dismissed" | "consumed" | "skipped" | "ready"`
 - 공통 헤더: `{ agentId, epoch, turnSeq, turnId }` (`turnId`는 `string | null`)
-- **초기 스냅샷 즉시 푸시 및 실시간 관찰:** 구독 연결 직후 현재 스냅샷을 1회 푸시하고, 시청자가 있는 동안 에이전트 `subscribe` 및 `timeline.subscribe`를 연결한다. 새 턴 시작(`agent.turn.before`)뿐 아니라 `rewind`, `replacement`, `subscription_restored`, `error` 이벤트나 공급자·세션·모델 변경이 감지되면 즉시 진행 중인 작업을 취소하고 최초 목표 캐시를 비운 뒤 `epoch`를 `1` 올려 `state: "cleared"`를 발행한다. 마지막 시청자가 해제되어 관찰이 멈추면 놓친 되감기가 나중에 재생되지 않도록 준비된 카드와 목표 캐시를 정리한다.
+- **초기 스냅샷 검증 후 푸시 및 실시간 관찰:** 구독 연결 직후 현재 스냅샷을 1회 푸시하고, 시청자가 있는 동안 에이전트 `subscribe` 및 `timeline.subscribe`를 연결한다. 새 턴 시작(`agent.turn.before`)뿐 아니라 `rewind`, `replacement`, `subscription_restored`, `error` 이벤트나 공급자·세션·모델 변경이 감지되면 즉시 진행 중인 작업을 취소하고 최초 목표 캐시를 비운 뒤 `epoch`를 `1` 올려 `state: "cleared"`를 발행한다. 마지막 시청자가 해제되어 관찰이 멈추면 놓친 되감기가 나중에 재생되지 않도록 준비된 카드와 목표 캐시를 정리한다.
 - **교차 기기 경쟁 방지:** `suggestion.accept`와 `suggestion.dismiss`는 `(agentId, epoch, suggestionId)`가 현재 `ready` 스냅샷과 일치할 때만 상태를 전이하므로 이전 턴 카드의 지연 클릭이 새 턴 제안을 소비하지 못한다.
 
 ### 3.3 가시성(Visible)과 포커스(Focused) 분리, 비동기 탭 복귀, 유예 제어
@@ -195,7 +208,7 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
   - 활성 탭에 머무는 동안 사용자 활동(`onUserActivity`: 마우스, 클릭, 키보드, 스크롤, 터치 입력의 `15초` 스로틀 감지), 긴 턴 완료 직후 `turnSeq` 증가에 따른 포커스 갱신, 수동 요청(`request`) 직전 포커스 갱신으로 `3분`(`180,000 ms`) 활동 리스(`suggestion.presence`)를 자연스럽게 유지한다.
   - 자동 Tier 2 및 Tier 3 추론은 구독 활성화(`sub.ready`) 이후 단조 순번(`seq`)이 검증된 살아 있는 포커스 리스(`liveFocused`)가 있을 때만 시작한다. `onSwitch: false`에서는 턴 완료 시점의 `seqAtCompletion`보다 같거나 앞선 연속 포커스 시작 순번(`focusSeq`)과 현재 `turnSeq`가 인과적으로 확인될 때만 완료 시점 유료 추론을 허용하며, 실제 블러(`expired` 미전송)와 3분 자연 만료(`expired: true`, 기존 포커스 등록 필수)를 명시적 프로토콜로 구분해 패킷 역전·비대칭 지연에서도 탭 복귀 우회와 긴 턴 제안 누락을 함께 막는다.
   - 다른 탭에 있는 동안 백그라운드에서 턴이 끝나면 보지 않은 탭에는 호출하지 않고 완료 상태만 기록해 두었다가, `onSwitch`('돌아온 대화도 제안 만들기', 기본값 `true`, 경과 시간 제한 없음)가 켜져 있을 때 10분에서 1시간 뒤에 해당 탭으로 돌아와 포커스하더라도 아직 제안이 없는 완료 턴에 한해 딱 1회 생성한다.
-  - 네트워크 순단으로 구독이 끊겼을 때 부여되는 `1.5초` 유예(`gracedFocused`, 유예 중 `Watcher` 순번 보존)는 이미 돌고 있는 예측의 조기 취소만 막으며, 유예 구간에서도 잘못된 `focusSeq`나 구순번 `lease=0` 패킷은 거부하고 새로운 유료 추론(수동 요청 포함)은 승인하지 않는다.
+  - 데몬 API 또는 구버전 공용 API가 살아 있으면 네트워크 순단 시 `1.5초` 동안 관찰과 기존 작업, 구독 순번을 유지한다. 유예 중에도 잘못된 `focusSeq`나 구순번 `lease=0` 패킷은 거부한다. 유예만으로는 새로운 유료 추론(수동 요청 포함)을 승인하지 않는다.
 - **실행 전 가드 및 운영 한도:**
   - `agent.turn.after` 수신 후 `80 ms` 디바운스 뒤에 타임라인 꼬리와 `queue.list()`를 함께 조회해 `activeTurn`, `pendingPermissions`, `queue.held`, `queue.items` 중 하나라도 있으면 `busy`로 건너뛴다.
   - 동시 실행 상한은 호스트 전체 최대 `2`개, 공급자 프로필당 최대 `1`개이며, 중간에 취소(`abort`)되더라도 어댑터 실행이 완전히 정산될 때까지 슬롯을 유지한다.
@@ -205,12 +218,12 @@ Tier 1에서 추출 가능한 문장이 없고 인-세션 브리지를 쓸 수 �
 
 ## 4. 클라이언트 UX 및 비침습 DOM 경계
 
-Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를 기본 제안 표면으로 사용하고 `Tab` 전용 수락 레이어(기기별 기본 켜짐, 다른 기기와 비동기화, 모든 `Escape`는 Paseo에 양보)를 결합하며, 모바일(iOS, Android)이나 DOM 매칭·잘림 폴백 시에는 공식 확장점(`addChatFooterItem`) 카드를 표시한다([ADR-005](adr/ADR-005-native-composer-placeholder-and-tab-only-desktop-ux.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md); 기존 [ADR-003](adr/ADR-003-chat-footer-primary-and-isolated-web-tab-layer.md) 대체).
+Desktop과 Web에서는 빈 메시지 입력창의 `placeholder` 또는 `aria-placeholder`를 기본 제안 표면으로 사용하고 `Tab` 전용 수락 레이어(기기별 기본 켜짐, 다른 기기와 비동기화, 모든 `Escape`는 Paseo에 양보)를 결합하며, 모바일(iOS, Android)이나 DOM 매칭·잘림 폴백 시에는 공식 확장점(`addChatFooterItem`) 카드를 표시한다([ADR-005](adr/ADR-005-native-composer-placeholder-and-tab-only-desktop-ux.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md); 기존 [ADR-003](adr/ADR-003-chat-footer-primary-and-isolated-web-tab-layer.md) 대체).
 
 ### 4.1 Desktop/Web 네이티브 `placeholder` 기본 표시와 모바일·폴백 카드 (`client/dom/host.ts`, `client/footer-card.tsx`)
 
-- **Desktop/Web 인라인 `placeholder` 바인딩 및 카드 숨김:** 현재 에이전트의 편집 가능한 빈 `textarea[data-composer-input]`가 단일 활성 `workspace-pane-*` 안에서 명확히 식별되고 문장이 잘리지 않으면 `client/dom/host.ts`가 노드별 소유권(`PlaceholderBinding`, 단조 증가 `generation`)을 잡고 원본 `placeholder` 속성값(`null`, `""`, 기존 문자열 구분 보존)을 기록한 뒤 제안 문장을 표시한다. 인라인 표시가 성공한 에이전트(`store.isInline(agentId)`)에서는 `addChatFooterItem` 하단 카드를 렌더링하지 않는다.
-- **즉시 원복 및 경합·취소 복구:** `MutationObserver`가 호스트의 `placeholder` 변경(언어 전환 등)을 감지해 원본 기록을 갱신하되, 자기 쓰기에는 재반응하지 않고 `500 ms` 내 3회 이상 덮어쓰기 경합이 발생하면 해당 제안 세대에서는 즉시 원본을 복원하고 카드로 폴백한다. 사용자 입력(`beforeinput`, `input`), 한글과 CJK IME 조합(`compositionstart`), 초안 존재(`node.value !== ""` 또는 `composer.prompt !== ""`), 탭이나 Pane 전환, 노드 분리·언마운트, 플러그인 리로드·종료 시 즉시 원본 `placeholder`로 되돌리며, 취소된 `beforeinput` 뒤에도 입력값이 비어 있으면 억제 상태를 풀어 인라인 표시를 복구한다.
+- **Desktop/Web 인라인 `placeholder` 바인딩 및 카드 숨김:** 현재 에이전트의 편집 가능한 빈 `textarea[data-composer-input]` 또는 `[data-prompt-editor]`가 단일 활성 `workspace-pane-*` 안에서 명확히 식별되고 문장이 잘리지 않으면 `client/dom/host.ts`가 노드별 소유권(`PlaceholderBinding`, 단조 증가 `generation`)을 잡고 원본 힌트 속성값(`null`, `""`, 기존 문자열 구분 보존)을 기록한 뒤 제안 문장을 표시한다. 인라인 표시가 성공한 에이전트(`store.isInline(agentId)`)에서는 `addChatFooterItem` 하단 카드를 렌더링하지 않는다.
+- **즉시 원복 및 경합·취소 복구:** `MutationObserver`가 호스트의 힌트 속성 변경(언어 전환 등)을 감지해 원본 기록을 갱신하되, 자기 쓰기에는 재반응하지 않고 `500 ms` 내 3회 이상 덮어쓰기 경합이 발생하면 해당 제안 세대에서는 즉시 원본을 복원하고 카드로 폴백한다. 사용자 입력(`beforeinput`, `input`), 한글과 CJK IME 조합(`compositionstart`), 초안 존재(`node.value !== ""` 또는 `composer.prompt !== ""`), 탭이나 Pane 전환, 노드 분리·언마운트, 플러그인 리로드·종료 시 즉시 원본 힌트로 되돌리며, 취소된 `beforeinput` 뒤에도 입력값이 비어 있으면 억제 상태를 풀어 인라인 표시를 복구한다.
 - **모바일 및 폴백 제안 카드 (`addChatFooterItem`):** iOS와 Android 모바일 앱, 분할·임베드 레이아웃으로 단일 컴포저를 특정할 수 없는 경우, 제안 문장이 입력창 영역에서 잘리는 경우(`scrollHeight > clientHeight + 1` 또는 `scrollWidth > clientWidth + 1`), 호스트 경합이 발생한 경우에는 채팅 하단 턴 상태 바로 위에 줄바꿈을 허용하는 컴팩트 카드를 렌더링한다(`layout.compact`에서는 세로 스택, 넓은 화면에서는 가로 줄바꿈 배치).
 - **`Tab` 배지 제거 및 입력 보호:** 카드에는 `Tab` 배지를 두지 않으며, 웹 폴백 카드의 수락 버튼에만 `<Shortcut action="accept" />`를 표시하고 모바일 카드에는 키보드 배지를 띄우지 않는다. 카드나 단축키로 수락할 때도 `client/store.ts`가 `suggestion.accept` RPC 승인 전후 모두 `composer.prompt === ""`를 확인한 뒤 `composer.insertText(text)`와 `composer.focus()`를 호출한다.
 
@@ -228,12 +241,12 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 
 ### 4.3 Desktop/Web 비침습 DOM 경계와 `Tab` 전용 수락 가드 (`client/dom/host.ts`)
 
-- 호스트 React 내부(`__reactFiber$`, `__reactProps$`) 순회와 `textarea.value` 직접 변조를 금지하며, 모든 호스트 DOM 셀렉터는 `client/dom/host.ts` 한 곳에만 둔다. 버전 관리 `globalThis` 코디네이터(`COORDINATOR_VERSION = 4`)가 다중 호스트 환경에서도 캡처 리스너와 `MutationObserver`를 1세트만 유지하고 이전 버전 코디네이터를 안전하게 교체·원복한다.
+- 호스트 React 내부(`__reactFiber$`, `__reactProps$`) 순회와 `textarea.value` 직접 변조를 금지하며, 모든 호스트 DOM 셀렉터는 `client/dom/host.ts` 한 곳에만 둔다. 버전 관리 `globalThis` 코디네이터(`COORDINATOR_VERSION = 5`)가 다중 호스트 환경에서도 캡처 리스너와 `MutationObserver`를 1세트만 유지하고 이전 버전 코디네이터를 안전하게 교체·원복한다.
 - **모든 `Escape` Paseo 양보:** 플러그인은 유휴 상태 여부를 불문하고 `Escape` 키를 가로채지 않으며 항상 Paseo 호스트 기본 동작에 맡긴다.
 - 아래 가드를 모두 통과할 때만 단독 `Tab` 수락을 실행하고, 하나라도 어긋나면 호스트 기본 동작에 즉시 양보한다.
   1. **수식키 미입력 단독 `Tab` 및 미소비 이벤트:** `key === "Tab" && !defaultPrevented && !shiftKey && !ctrlKey && !altKey && !metaKey && !repeat`.
-  2. **소유권이 확인된 포커스 빈 `TEXTAREA` 컴포저:** `owners.get(event.target)`의 활성 `PlaceholderBinding` 세대(`generation`)가 일치하고, `document.activeElement === node`, `visibilityState !== "hidden"`, 실제 연결된 `TEXTAREA` 태그(`INPUT` 제외), `[data-composer-input]` 일치, `!disabled && !readOnly`, `value === ""`, 커서 선택 없음(`selectionStart === selectionEnd`), 잘림 미발생(`!clipped(node)`), SDK 스토어의 `composer.prompt === ""` 및 단일 포커스 일치.
-  3. **단일 `workspace-pane-*` 및 단일 컴포저 1:1 매칭:** 중첩 가시 하위 Pane이 없는 단일 가시 `workspace-pane-*` 안에 선택된 에이전트 탭(`workspace-tab-agent_<id>[aria-selected="true"]`), 컴포저 트랙(`composer-track-scroll`, 알약 항목이 없어 높이가 `0`인 빈 트랙 포함), 단일 `message-input-root`, 단일 편집 가능 `textarea[data-composer-input]`가 각각 정확히 1개씩 대응할 것(임베드 입력창이나 다중 호스트 충돌 시 즉시 폴백).
+  2. **빈 입력창 소유권과 포커스**. 입력창 또는 그 자식에 포커스가 있고 바인딩 세대와 SDK의 빈 초안이 일치해야 한다. 기존 입력창은 빈 값과 같은 선택 시작·끝 위치를 확인한다. Tiptap은 편집 가능하고 읽기 전용·비활성 상태가 아니며 `data-empty`가 존재하고 `false`가 아니어야 한다. 토큰과 공백을 포함한 텍스트가 없어야 하며 선택 범위의 기준점이 내부에 있고 선택이 접혀 있어야 한다.
+  3. **단일 `workspace-pane-*` 및 단일 컴포저 1:1 매칭:** 중첩 가시 하위 Pane이 없는 단일 가시 `workspace-pane-*` 안에 선택된 에이전트 탭(`workspace-tab-agent_<id>[aria-selected="true"]`), 컴포저 트랙(`composer-track-scroll`, 알약 항목이 없어 높이가 `0`인 빈 트랙 포함), 단일 `message-input-root`, 단일 편집 가능 입력창이 각각 정확히 1개씩 대응할 것(임베드 입력창이나 다중 호스트 충돌 시 즉시 폴백).
   4. **2D 뷰포트 및 클리핑 조상 교차 노출:** 대상 영역이 브라우저 뷰포트 및 모든 스크롤·클리핑 조상(`overflow-x`/`overflow-y`: `hidden | auto | scroll | clip`)의 교차 영역 안에 실제로 보이며 `checkVisibility`를 통과할 것.
   5. **한글·CJK IME 조합 및 종료 유예 보호:** `event.isComposing`, `event.keyCode === 229`, `compositionstart` 진행 중, 또는 `compositionend` 직후 `50 ms` 유예 구간에서는 개입하지 않을 것.
   6. **대화형 오버레이 및 팝업 양보(수동 알림 제외):** 실제 포인터 이벤트를 받는(`pointer-events !== "none"`) 대화형 `#overlay-root` 컨트롤이나 가시 상태의 `[aria-modal="true"]`, `[role="dialog"]`, `[role="listbox"]`, `[role="menu"]`, `[data-testid="composer-autocomplete-popover"]`가 열려 있으면 양보하되, `[role="tooltip"]`, `[role="status"]`, `[role="alert"]` 같은 비상호작용 알림은 오차단하지 않을 것.
@@ -290,7 +303,7 @@ Desktop과 Web에서는 빈 네이티브 메시지 입력창의 `placeholder`를
 | Antigravity Tier 2 (`agy acp` `session/fork`) | `session/fork` `9 ms`이나 생성 응답 `6,593 ms`, `agy conversations clean` 후에도 로컬 `brain/` 하위 로그 파일 잔존 | 사용자 데이터 폴더 직접 삭제 금지 원칙에 따라 Tier 1(`extract-only`) 전용 유지 |
 | Desktop 렌더러 키보드 및 DOM (`S1-0`) | `textarea[data-composer-input]`, `workspace-pane-*`, `workspace-tab-agent_*`, `#overlay-root` 확인, `Mod+Alt+Enter`/`Backspace`/`/` 미충돌 확인 | 공식 단축키 3종 등록, Desktop/Web 빈 입력창 네이티브 `placeholder` 기본 표시 및 기기별 `Tab` 전용 수락(`tab: true`, `Escape` 비개입, 잘림·모호 시 푸터 카드 폴백) 적용 |
 
-### 6.3 구현 및 공개 배포 검증 현황 (`v0.1.4`)
+### 6.3 구현 및 공개 배포 검증 현황 (`v0.1.5`)
 
-- **완료된 구현 및 자동화 검증:** `v0.1.0` 스캐폴딩, CI/OIDC Release 워크플로, Tier 1(`en`/`ko`/`ja`/`zh-CN`), Tier 2(Codex 네이티브 턴 대조, `proto: 2` 브리지 및 Windows `.cmd`·Microsoft Store `codex.exe` 지원, OpenCode v2 브리지), Tier 3(Claude Code, 기본 Codex 격리 헬퍼 `--json` 조기 회수 및 표준 절대 경로·Windows `.cmd` 지원), 인과 순번 포커스 확인·기존 완료 탭 포커스 1회 추론 코디네이터 및 원장 회수기, Desktop/Web 네이티브 `placeholder` 인라인 표시와 `Tab` 전용 수락 레이어(Paseo `0.22.3` 호환 확인), 모바일·폴백 푸터 카드·설정·Codex 수준 안전 필터·진단 및 UI 번역, 12개 스위트 자동화 테스트 통과 완료([CIR-001](cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-002](cir/CIR-002-suggestion-lifecycle.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md), [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md), [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md), [CIR-006](cir/CIR-006-codex-level-draft-autocomplete-windows-bridge-and-history-focus.md), [CIR-007](cir/CIR-007-japanese-and-chinese-tier1-free-extraction.md)).
-- **로컬 실사용 및 공개 배포 검증:** Paseo `0.22.3` 데몬 로컬 설치·리로드 및 실제 `codex app-server` `thread/sample`·`codex exec`·Claude Code 라이브 다국어(한국어·영어·일본어·중국어 간체) 검증, 한국어·영어 스크린샷 준비, GitHub Release OIDC Trusted Publishing 검증 배포(`v0.1.1`~`v0.1.4`).
+- **완료된 구현 및 자동화 검증:** `v0.1.0` 스캐폴딩, CI/OIDC Release 워크플로, Tier 1(`en`/`ko`/`ja`/`zh-CN`), Tier 2(Codex 네이티브 턴 대조, `proto: 2` 브리지 및 Windows `.cmd`·Microsoft Store `codex.exe` 지원, OpenCode v2 브리지), Tier 3(Claude Code, 기본 Codex 격리 헬퍼 `--json` 조기 회수 및 표준 절대 경로·Windows `.cmd` 지원), 인과 순번 포커스 확인·기존 완료 탭 포커스 1회 추론·구독 권한/스코프 격리·다중 계정 격리 판별 코디네이터 및 원장 회수기, Desktop/Web 레거시 `textarea` 및 Paseo `0.23+` Tiptap `[data-prompt-editor]` 인라인 표시·`Tab` 전용 수락·명시적 수락 분리 레이어, 모바일·폴백 푸터 카드·설정·Codex 수준 안전 필터·진단 및 UI 번역, 12개 스위트 자동화 테스트(366건) 통과 완료([CIR-001](cir/CIR-001-initial-implementation-and-spike-findings.md), [CIR-002](cir/CIR-002-suggestion-lifecycle.md), [CIR-003](cir/CIR-003-native-placeholder-and-tab-acceptance-fixes.md), [CIR-004](cir/CIR-004-tier3-path-focus-ordering-and-diagnostic-clarity.md), [CIR-005](cir/CIR-005-codex-native-turn-bridge-and-safety-lane-architecture.md), [CIR-006](cir/CIR-006-codex-level-draft-autocomplete-windows-bridge-and-history-focus.md), [CIR-007](cir/CIR-007-japanese-and-chinese-tier1-free-extraction.md), [CIR-008](cir/CIR-008-paseo-023-composer-security-and-multi-account-compatibility.md)).
+- **로컬 실사용 및 공개 배포 검증:** Paseo `0.22.3` 데몬 로컬 설치·리로드 및 실제 Paseo `0.23.2` Web Tiptap(`1280px` 인라인/`Tab`/단축키, `340px` 컴팩트 카드 수락, 통합 설정 화면) E2E 검증, 실제 `codex app-server` `thread/sample`·`codex exec`·Claude Code 라이브 다국어(한국어·영어·일본어·중국어 간체) 검증, 4개 언어 스크린샷 준비, GitHub Release OIDC Trusted Publishing 검증 배포(`v0.1.1`~`v0.1.5`).

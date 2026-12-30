@@ -9,8 +9,8 @@ importers:
   .:
     devDependencies:
       '@getpaseo/plugin':
-        specifier: 0.21.6
-        version: 0.21.6(@getpaseo/client@0.21.6)(@getpaseo/protocol@0.21.6)(react-native@0.81.5(@babel/core@7.29.20)(@types/react@19.2.18)(react@19.1.0))(react@19.1.0)(typescript@5.9.3)(zod@4.6.7)
+        specifier: 0.23.2
+        version: 0.23.2(@getpaseo/client@0.23.2)(@getpaseo/protocol@0.23.2)(react-native@0.81.5(@babel/core@7.29.20)(@types/react@19.2.18)(react@19.1.0))(react@19.1.0)(typescript@5.9.3)(zod@4.6.7)
       '@tanstack/react-query':
         specifier: ^5.90.11
         version: 5.108.8(@types/react@19.2.18)(react@19.1.0)
@@ -194,14 +194,14 @@ packages:
     resolution: {integrity: sha512-Ba/6lOf3owPUZdMZL2e28M8VRCJ9MTC8Kni0sIdTAneihvp+frPRIuVDBMktmpx2Wpk74ZH7OYQ+SZq+KN58Kg==}
     engines: {node: '>=6.9.0'}
 
-  '@getpaseo/client@0.21.6':
-    resolution: {integrity: sha512-DTDPoRiXggbm4NML4dk1uGUb4N4ECDA7Z/Gjv83HTs1pNfAuoPqs/+pk8xanjWbSKNpJbrFiGC3iITd1tMSS/A==}
+  '@getpaseo/client@0.23.2':
+    resolution: {integrity: sha512-nZyvYqohJUySbu0Of/Q0a2tjXSDKvP/tXTzFSyGHgOdGL6Mky//5lxZLyKagZM//l3en2UtMSbmqVMvRUBfmqA==}
 
-  '@getpaseo/plugin@0.21.6':
-    resolution: {integrity: sha512-U/tpdsgeiOJXb71vijIR0S8Mq9RI6teKN9hvJrdFPGHEZrwHy8PabW/44TIgYjgFNMkQslDo/SDIZXeGiSYuFw==}
+  '@getpaseo/plugin@0.23.2':
+    resolution: {integrity: sha512-CGO5//nBKZ8re75DErRC+vyEWf1oukU52N9iPNHRjl7NnReB86v6dt0mvxoH9dVMmC8CIE0Ns0Qb3dZW3iQ6cg==}
     peerDependencies:
-      '@getpaseo/client': 0.21.6
-      '@getpaseo/protocol': 0.21.6
+      '@getpaseo/client': 0.23.2
+      '@getpaseo/protocol': 0.23.2
       react: '>=19.1.0 <20'
       react-native: '>=0.81.5'
       zod: 4.6.7
@@ -209,11 +209,11 @@ packages:
       react-native:
         optional: true
 
-  '@getpaseo/protocol@0.21.6':
-    resolution: {integrity: sha512-dZ+EdTX/HleYfLRjE1qlO0pVzqf7+Ttkdoljmah/jB4obI5/PTwQR2GTZnRnx+00DH3NhSRaP8Ar/Kcu5rf3iQ==}
+  '@getpaseo/protocol@0.23.2':
+    resolution: {integrity: sha512-MP+zVAusojlgtlw8h1yiS7sgfgy7eruwsliRzoWs6yW3kdgvVEbTu7dLZuV3AnwCj0SDhmxqEZXjYFZYpInxPg==}
 
-  '@getpaseo/relay@0.21.6':
-    resolution: {integrity: sha512-UNtVAlWLtopNgECShGsSlBqChjPOatShEaAXU/AbtCFzZZYjbW2QSicwrWMVeJCwnL5joUrFLZLVDI3Yp1qjOQ==}
+  '@getpaseo/relay@0.23.2':
+    resolution: {integrity: sha512-WMeZdTOEehiOINx4nhy2srm5BVcAJIBj5MKzshlTtamxrt4nn1PZhez2Jv9dZpBACKMd9ePwijAZbpLHTAvlXA==}
 
   '@isaacs/ttlcache@1.4.1':
     resolution: {integrity: sha512-RQgQ4uQ+pLbqXfOmieB91ejmLwvSgv9nLx6sT6sD83s7umBypgg+OIBOBbEUiJXrfpnp9j0mRhYYdzp9uqq3lA==}
@@ -1478,21 +1478,22 @@ snapshots:
       '@babel/helper-string-parser': 7.29.20
       '@babel/helper-validator-identifier': 7.29.20
 
-  '@getpaseo/client@0.21.6':
+  '@getpaseo/client@0.23.2':
     dependencies:
-      '@getpaseo/protocol': 0.21.6
-      '@getpaseo/relay': 0.21.6
+      '@getpaseo/protocol': 0.23.2
+      '@getpaseo/relay': 0.23.2
+      '@noble/curves': 2.4.0
       ws: 8.23.2
       zod: 4.6.7
     transitivePeerDependencies:
       - bufferutil
       - utf-8-validate
 
-  '@getpaseo/plugin@0.21.6(@getpaseo/client@0.21.6)(@getpaseo/protocol@0.21.6)(react-native@0.81.5(@babel/core@7.29.20)(@types/react@19.2.18)(react@19.1.0))(react@19.1.0)(typescript@5.9.3)(zod@4.6.7)':
+  '@getpaseo/plugin@0.23.2(@getpaseo/client@0.23.2)(@getpaseo/protocol@0.23.2)(react-native@0.81.5(@babel/core@7.29.20)(@types/react@19.2.18)(react@19.1.0))(react@19.1.0)(typescript@5.9.3)(zod@4.6.7)':
     dependencies:
       '@agentclientprotocol/sdk': 1.4.0(zod@4.6.7)
-      '@getpaseo/client': 0.21.6
-      '@getpaseo/protocol': 0.21.6
+      '@getpaseo/client': 0.23.2
+      '@getpaseo/protocol': 0.23.2
       i18next: 26.3.0(typescript@5.9.3)
       react: 19.1.0
       use-sync-external-store: 1.6.0(react@19.1.0)
@@ -1502,12 +1503,12 @@ snapshots:
     transitivePeerDependencies:
       - typescript
 
-  '@getpaseo/protocol@0.21.6':
+  '@getpaseo/protocol@0.23.2':
     dependencies:
       semver: 7.8.5
       zod: 4.6.7
 
-  '@getpaseo/relay@0.21.6':
+  '@getpaseo/relay@0.23.2':
     dependencies:
       '@noble/ciphers': 2.4.0
       '@noble/curves': 2.4.0

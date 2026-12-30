@@ -58,7 +58,8 @@ export function helper(
     const { command = base, env } = input.route!.launch();
     const cmd = typeof command === "string" ? command : command[0];
     return predict(input, model, async (args, stdin, read, options) => {
-      if (input.signal.aborted || lifetimeSignal.aborted || (input.canStart && !input.canStart()))
+      if (input.canStart && !(await input.canStart())) return notStarted;
+      if (input.signal.aborted || lifetimeSignal.aborted || Date.now() >= input.deadline)
         return notStarted;
       let child: ReturnType<Runner["spawnProcess"]>;
       try {
